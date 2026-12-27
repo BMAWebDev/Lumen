@@ -69,7 +69,13 @@ export function createInput({ onAction, onDevice }) {
     if (ev.key === 'F5' || (ev.ctrlKey && /^[rpfsu+=\-0]$/i.test(ev.key))) { ev.preventDefault(); return; }
     let a = KEYS[ev.key];
     // Typing in a text field: only Enter and Escape reach the interface; everything else is text.
-    if (ev.target instanceof HTMLInputElement && ev.key !== 'Enter' && ev.key !== 'Escape') a = null;
+    if (ev.target instanceof HTMLInputElement && ev.key !== 'Enter' && ev.key !== 'Escape') {
+      a = null;
+      // Steam Input turns the D-pad into arrow keys: in a text field they would also move the text cursor
+      // (up / down jump to its start / end) while the controller already moves the on-screen keyboard.
+      if (/^(Arrow(Up|Down|Left|Right)|Home|End)$/.test(ev.key) && allPads().length
+        && (padHeld() || performance.now() - padActivity < PAD_ECHO_MS)) ev.preventDefault();
+    }
     if (!a) return;
     ev.preventDefault();
     if (ev.repeat && !DIRS.has(a)) return;

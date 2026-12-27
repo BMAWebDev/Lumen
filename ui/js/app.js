@@ -129,6 +129,7 @@ const S = {
   tabIndex: 0,
   filter: 'all',
   filterIndex: 0,
+  query: '', // the text typed in the library search
   libList: [],
   libEls: [],
   libIndex: 0,
@@ -408,22 +409,109 @@ function renderActions() {
 // ======================================================================
 // Library
 // ======================================================================
-const FILTERS = ['all', 'steam', 'xbox', 'local'];
 const grid = $('#grid');
 const filtersEl = $('#filters');
 
+// Shorter names for the filter chips (the platform's full name is used for the rest).
+const CHIP_NAMES = { epic: 'Epic', gog: 'GOG', ea: 'EA', ubisoft: 'Ubisoft', rockstar: 'Rockstar', riot: 'Riot', amazon: 'Amazon' };
+
+/** The filters: All, then every platform found on this PC (and any other source with games), then Local. */
+function libraryFilters() {
+  const ids = S.platforms.map((p) => p.id);
+  for (const g of S.games) if (g.source !== 'local' && !ids.includes(g.source)) ids.push(g.source);
+  return [
+    { key: 'all', label: t('filter.all') },
+    ...ids.map((id) => ({ key: id, label: CHIP_NAMES[id] || S.platforms.find((p) => p.id === id)?.name || sourceName(id) })),
+    { key: 'local', label: t('filter.local') },
+  ];
+}
+
+/** Accents and case don't matter when searching ("ă" finds "a"). */
+const fold = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+/** Every word of the search must appear in the game's name. */
+function matchesQuery(g) {
+  const words = fold(S.query).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const name = fold(g.name);
+  return words.every((w) => name.includes(w));
+}
+
+const searchField = $('#search-field');
+
+/** The search field under the chips: the magnifier, the text (or a hint for the selected platform) and a clear mark. */
+function updateSearchField() {
+  const f = S.filters?.find((x) => x.key === S.filter);
+  const hint = S.filter === 'all' || !f ? t('search.placeholder') : t('search.in', { name: f.label });
+  searchField.innerHTML = `${icons.search}<span>${esc(S.query || hint)}</span><i class="clear">${icons.close}</i>`;
+  searchField.classList.toggle('has-text', !!S.query);
+  searchField.setAttribute('aria-label', t('search.title'));
+}
+
+searchField.addEventListener('click', (ev) => {
+  if (stack.length) return;
+  S.zone = 'search';
+  updateFocus();
+  sound.play('confirm');
+  if (ev.target.closest('.clear') && S.query) { setQuery(''); return; }
+  openSearch();
+});
+
+/** Filters the library as the text changes. */
+function setQuery(text) {
+  const q = text.trim() ? text : '';
+  if (q === S.query) return;
+  S.query = q;
+  updateSearchField();
+  renderLibrary();
+}
+
+/** Search box with the on-screen keyboard. Enter keeps the text, Back puts the previous search back. */
+function openSearch() {
+  const before = S.query;
+  pushOverlay(textPanel({
+    title: t('search.title'),
+    note: t('search.note'),
+    value: S.query,
+    placeholder: t('search.placeholder'),
+    maxLength: 40,
+    onInput: setQuery,
+    onSubmit: (v) => { setQuery(v); closeTop(); },
+    onClose: (kept) => { if (!kept) setQuery(before); },
+  }));
+}
+
+/** Redraws the chips. Returns `true` if the selected filter had disappeared and went back to All. */
 function renderFilters() {
+  S.filters = libraryFilters();
+  let reset = false;
+  if (!S.filters.some((f) => f.key === S.filter)) { S.filter = 'all'; reset = true; }
+  S.filterIndex = S.filters.findIndex((f) => f.key === S.filter);
   filtersEl.textContent = '';
-  FILTERS.forEach((key, i) => {
-    const b = el('button', 'chip' + (S.filter === key ? ' active' : ''), esc(t(`filter.${key}`)));
-    b.addEventListener('click', () => { S.filterIndex = i; applyFilter(); S.zone = 'filters'; updateFocus(); });
+  S.filters.forEach((f, i) => {
+    const b = el('button', 'chip' + (S.filter === f.key ? ' active' : ''), esc(f.label));
+    b.addEventListener('click', () => {
+      S.filterIndex = i;
+      S.zone = 'filters';
+      applyFilter();
+      updateFocus();
+    });
     filtersEl.appendChild(b);
   });
+  updateSearchField();
+  return reset;
+}
+
+/** New platforms or games can change the chips; the library only needs a redraw if the selection fell back to All. */
+function refreshFilters() {
+  if (renderFilters()) renderLibrary();
+  if (S.zone === 'filters') updateFocus();
 }
 
 function applyFilter() {
-  const key = FILTERS[S.filterIndex];
-  if (S.filter === key) return;
+  const f = S.filters[S.filterIndex];
+  if (!f || S.filter === f.key) return;
+  const key = f.key;
   S.filter = key;
   sound.play('move');
   renderFilters();
@@ -431,7 +519,7 @@ function applyFilter() {
 }
 
 function renderLibrary(keepId) {
-  S.libList = S.games.filter((g) => S.filter === 'all' || g.source === S.filter);
+  S.libList = S.games.filter((g) => (S.filter === 'all' || g.source === S.filter) && matchesQuery(g));
   grid.textContent = '';
   S.libEls = S.libList.map((g, i) => {
     const tile = el('div', 'gtile' + (g.installed ? '' : ' off'));
@@ -452,9 +540,11 @@ function renderLibrary(keepId) {
   });
   if (!S.libList.length) {
     const noFolders = S.filter === 'local' && !S.settings.gameFolders?.length;
-    grid.appendChild(el('div', 'empty', esc(t(noFolders
-      ? 'lib.emptyNoFolders'
-      : S.games.length ? 'lib.emptyFilter' : 'lib.emptyAll'))));
+    grid.appendChild(el('div', 'empty', esc(S.query
+      ? t('lib.emptySearch', { q: S.query.trim() })
+      : t(noFolders
+        ? 'lib.emptyNoFolders'
+        : S.games.length ? 'lib.emptyFilter' : 'lib.emptyAll'))));
   }
   const n = S.libList.length;
   $('#lib-count').textContent = n ? t('lib.count', { n }) : '';
@@ -534,6 +624,7 @@ async function loadPlatforms() {
   try { S.platforms = (await call('detect_platforms')) || []; } catch (e) { S.platforms = []; toast(String(e), 'error'); }
   platLoaded = true;
   renderPlatforms();
+  refreshFilters();
   if (S.view === 'platforms' && S.zone === 'tabs' && S.tabIndex === 2 && S.platforms.length) S.zone = 'plat';
   updateFocus();
 }
@@ -567,7 +658,7 @@ function platformsAction(a) {
 const tabEls = () => [$('#tab-home'), $('#tab-library'), $('#tab-platforms'), $('#btn-settings')];
 
 function updateFocus() {
-  document.querySelectorAll('.focused').forEach((n) => n.classList.remove('focused'));
+  document.querySelectorAll('.focused:not(.kb-key)').forEach((n) => n.classList.remove('focused'));
   document.body.dataset.zone = S.zone;
   document.body.dataset.view = S.view;
   let target = null;
@@ -575,12 +666,15 @@ function updateFocus() {
   else if (S.zone === 'row') target = S.rowEls[S.rowIndex];
   else if (S.zone === 'actions') target = S.actions[S.actionIndex]?.el;
   else if (S.zone === 'filters') target = filtersEl.children[S.filterIndex];
+  else if (S.zone === 'search') target = searchField;
   else if (S.zone === 'grid') target = S.libEls[S.libIndex];
   else if (S.zone === 'plat') target = S.platEls[S.platIndex];
   else if (S.zone === 'scat') target = setCatsEl.children[S.setCat];
   else if (S.zone === 'sitems') target = S.setEls[S.setIndex];
   target?.classList.add('focused');
   if (S.zone === 'sitems') target?.scrollIntoView({ block: 'nearest' });
+  // With many platforms the chips scroll sideways; keep the focused one in view.
+  if (S.zone === 'filters') target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   updateHints();
 }
 
@@ -656,7 +750,7 @@ function libraryAction(a) {
     else if (a === 'right') ni = Math.min(n - 1, S.libIndex + 1);
     else if (a === 'down') ni = S.libIndex + cols < n ? S.libIndex + cols : (Math.floor(S.libIndex / cols) < Math.floor((n - 1) / cols) ? n - 1 : S.libIndex);
     else if (a === 'up') {
-      if (S.libIndex < cols) { S.zone = 'filters'; sound.play('move'); updateFocus(); return; }
+      if (S.libIndex < cols) { S.zone = 'search'; sound.play('move'); updateFocus(); return; }
       ni = S.libIndex - cols;
     } else if (a === 'confirm') { const g = S.libList[S.libIndex]; if (g) { sound.play('confirm'); launch(g); } return; }
     else if (a === 'options') { const g = S.libList[S.libIndex]; if (g) { sound.play('confirm'); openGameOptions(g, 'library'); } return; }
@@ -665,11 +759,17 @@ function libraryAction(a) {
     else if (a === 'left' || a === 'right') bump(S.libEls[S.libIndex], a === 'left' ? -1 : 1);
   } else if (S.zone === 'filters') {
     if (a === 'left' || a === 'right') {
-      const ni = clamp(S.filterIndex + (a === 'left' ? -1 : 1), 0, FILTERS.length - 1);
+      const ni = clamp(S.filterIndex + (a === 'left' ? -1 : 1), 0, S.filters.length - 1);
       if (ni !== S.filterIndex) { S.filterIndex = ni; applyFilter(); updateFocus(); }
     } else if (a === 'down' || a === 'confirm') {
-      if (S.libList.length) { S.zone = 'grid'; sound.play('move'); updateFocus(); }
+      S.zone = 'search'; sound.play('move'); updateFocus();
     } else if (a === 'up') goTabs(1);
+    else if (a === 'back') { sound.play('back'); showView('home'); }
+  } else if (S.zone === 'search') {
+    if (a === 'confirm') { sound.play('confirm'); openSearch(); }
+    else if (a === 'down') { if (S.libList.length) { S.zone = 'grid'; sound.play('move'); updateFocus(); } }
+    else if (a === 'up') { S.zone = 'filters'; sound.play('move'); updateFocus(); }
+    else if (a === 'options') { if (S.query) { sound.play('back'); setQuery(''); } } // clears the search
     else if (a === 'back') { sound.play('back'); showView('home'); }
   }
 }
@@ -1520,7 +1620,7 @@ function createKeyboard({ insert, deleteChar, moveCaret, onCancel, onDone, label
  * Text popup with an on-screen keyboard docked at the bottom, laid out like the console ones.
  * Physical keyboard: type in the field, Enter saves, Escape cancels. The keys also work with the mouse.
  */
-function textPanel({ title, note, value = '', placeholder = '', maxLength = 40, onSubmit }) {
+function textPanel({ title, note, value = '', placeholder = '', maxLength = 40, onSubmit, onInput, onClose }) {
   const panel = el('div', 'dialog');
   panel.setAttribute('role', 'dialog');
   panel.innerHTML = `<header><h2>${esc(title)}</h2>${note ? `<p>${esc(note)}</p>` : ''}</header>`;
@@ -1537,12 +1637,24 @@ function textPanel({ title, note, value = '', placeholder = '', maxLength = 40, 
     const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
     if (input.value.length - (b - a) + s.length > maxLength) return;
     input.setRangeText(s, a, b, 'end');
+    changed();
   };
   const deleteChar = () => {
     const a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
     if (a !== b) input.setRangeText('', a, b, 'end');
     else if (a > 0) input.setRangeText('', a - 1, a, 'end');
+    else return;
+    changed();
   };
+  // The listener may redraw the interface (the library search does); the caret and the focus must survive that.
+  const changed = () => {
+    const p = input.selectionStart ?? input.value.length;
+    onInput?.(input.value);
+    if (document.activeElement !== input) input.focus({ preventScroll: true });
+    input.setSelectionRange(p, p);
+  };
+  // setRangeText (the on-screen keyboard) fires no event; the physical keyboard does.
+  input.addEventListener('input', changed);
   const moveCaret = (d) => {
     const p = clamp((input.selectionStart ?? 0) + d, 0, input.value.length);
     input.setSelectionRange(p, p);
@@ -1564,7 +1676,7 @@ function textPanel({ title, note, value = '', placeholder = '', maxLength = 40, 
         if (S.device === 'gamepad') input.setSelectionRange(input.value.length, input.value.length); else input.select();
       });
     },
-    close() { panel.classList.remove('in'); input.blur(); setTimeout(() => panel.remove(), 320); },
+    close() { panel.classList.remove('in'); input.blur(); setTimeout(() => panel.remove(), 320); onClose?.(submitted); },
     handle(a) {
       if (a === 'menu') { closeAll(); sound.play('back'); return; }
       if (S.device !== 'gamepad') {
@@ -2213,6 +2325,7 @@ function updateHints() {
   else if (S.view === 'settings' && S.zone === 'scat') list = [['confirm', 'hint.select'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else if (S.view === 'settings' && S.zone === 'sitems') list = [['confirm', 'hint.select'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else if (S.view === 'platforms' && S.zone === 'plat') list = [['confirm', 'hint.open'], ['back', 'hint.back'], ['menu', 'hint.menu']];
+  else if (S.view === 'library' && S.zone === 'search') list = [['confirm', 'hint.select'], ['options', 'hint.clear'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else if (S.view === 'library' && S.zone === 'grid') list = [['confirm', 'hint.play'], ['options', 'hint.options'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else list = [['confirm', 'hint.select'], ['menu', 'hint.menu']];
   $('#hints').innerHTML = list.map(([k, label]) => `<span class="hint"><span class="glyph">${g[k]}</span>${esc(t(label))}</span>`).join('');
@@ -2309,6 +2422,7 @@ function onLibrary({ games, warnings }) {
   S.games = games;
   probeCache.clear();
   renderRow(keepRow);
+  renderFilters();
   renderLibrary(keepLib);
   if (manualScan) toast(t('scan.done', { n: games.length }));
   // Warnings (e.g. Steam missing) only matter if nothing was found.

@@ -37,8 +37,6 @@ const dict = {
     // Platforms and filters
     'source.local': 'Local',
     'filter.all': 'All',
-    'filter.steam': 'Steam',
-    'filter.xbox': 'Xbox',
     'filter.local': 'Local',
 
     // Home screen
@@ -64,6 +62,11 @@ const dict = {
     'lib.count': ({ n }) => enCount(n, 'One game', 'games'),
     'lib.emptyNoFolders': 'You haven’t added any local games yet. Open Settings → Add a game, or Settings → Game folders.',
     'lib.emptyFilter': 'No games for this filter.',
+    'lib.emptySearch': ({ q }) => `No games match “${q}”.`,
+    'search.title': 'Search games',
+    'search.note': 'The library filters as you type.',
+    'search.placeholder': 'Search games',
+    'search.in': ({ name }) => `Search in ${name}`,
     'lib.emptyAll': 'The library is empty. Install a game from Steam or the Xbox app, then refresh the library from the quick menu.',
     'scan.start': 'Looking for installed games…',
     'scan.done': ({ n }) => `Library updated: ${enCount(n, 'one game', 'games')}.`,
@@ -300,6 +303,7 @@ const dict = {
 
     // Hints
     'hint.select': 'Select',
+    'hint.clear': 'Clear',
     'hint.back': 'Back',
     'hint.cancel': 'Cancel',
     'kb.done': 'Done',
@@ -326,8 +330,6 @@ const dict = {
 
     'source.local': 'Local',
     'filter.all': 'Toate',
-    'filter.steam': 'Steam',
-    'filter.xbox': 'Xbox',
     'filter.local': 'Locale',
 
     'game.play': 'Joacă',
@@ -351,6 +353,11 @@ const dict = {
     'lib.count': ({ n }) => roCount(n, 'Un joc', 'jocuri'),
     'lib.emptyNoFolders': 'Nu ai adăugat încă jocuri locale. Deschide Setări → Adaugă un joc, sau Setări → Foldere cu jocuri.',
     'lib.emptyFilter': 'Niciun joc pentru acest filtru.',
+    'lib.emptySearch': ({ q }) => `Niciun joc nu se potrivește cu „${q}”.`,
+    'search.title': 'Caută jocuri',
+    'search.note': 'Biblioteca se filtrează pe măsură ce scrii.',
+    'search.placeholder': 'Caută jocuri',
+    'search.in': ({ name }) => `Caută în ${name}`,
     'lib.emptyAll': 'Biblioteca e goală. Instalează un joc din Steam sau din aplicația Xbox, apoi reîmprospătează biblioteca din meniul rapid.',
     'scan.start': 'Se caută jocurile instalate…',
     'scan.done': ({ n }) => `Biblioteca a fost actualizată: ${roCount(n, 'un joc', 'jocuri')}.`,
@@ -579,6 +586,7 @@ const dict = {
     'user.initial': 'J',
 
     'hint.select': 'Selectează',
+    'hint.clear': 'Șterge',
     'hint.back': 'Înapoi',
     'hint.cancel': 'Anulează',
     'kb.done': 'Gata',
