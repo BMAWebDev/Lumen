@@ -173,7 +173,7 @@ main { position: fixed; inset: 0; z-index: 2; }
 }
 .art img {
   position: absolute; inset: 0; width: 100%; height: 100%;
-  object-fit: cover; object-position: center 28%;
+  object-fit: cover; object-position: center;
   opacity: 0; transition: opacity 240ms;
 }
 .art img.ok { opacity: 1; }
@@ -328,7 +328,11 @@ body[data-zone="search"] .search-field.focused::after { opacity: 1; }
 /* Owned but not installed: greyed out until it is installed */
 .gtile.off .art > .clip { filter: grayscale(1) brightness(0.55); }
 .gtile.off .name { opacity: 0.55; }
-.gtile.off.focused .art > .clip { filter: grayscale(1) brightness(0.8); }
+.gtile.off .art > .clip { transition: filter 160ms; }
+/* Hovered or focused: the cover shows in its own colors. */
+.gtile.off:hover .art > .clip,
+.gtile.off.focused .art > .clip { filter: none; }
+.gtile.off:hover .name,
 .gtile.off.focused .name { opacity: 0.85; }
 .gtile.focused .art { transform: scale(1.06); }
 .gtile.focused .name { color: var(--ink); }

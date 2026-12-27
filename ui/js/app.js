@@ -214,6 +214,63 @@ function setBackground(game) {
 const rowTrack = $('#row-track');
 const rowLabel = $('#row-label');
 
+/**
+ * Some portrait covers are a wide banner on a blurred canvas (Steam does this for old games), so cropping
+ * the middle of the image shows mostly blur. Looks at where the detail is and centers that in the square tile.
+ */
+const detailCache = new Map(); // url -> Promise of the center of the detail, 0..1 of the image height (null: leave it)
+function detailCenter(url) {
+  if (detailCache.has(url)) return detailCache.get(url);
+  const p = new Promise((resolve) => {
+    const im = new Image();
+    im.crossOrigin = 'anonymous'; // only for reading the pixels; the tile itself shows the plain image
+    im.onerror = () => resolve(null);
+    im.onload = () => {
+      try {
+        const w = 40, h = Math.round((w * im.naturalHeight) / im.naturalWidth);
+        if (h < w * 1.2) return resolve(null); // not portrait: the crop is sideways
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const cx = cv.getContext('2d', { willReadFrequently: true });
+        cx.drawImage(im, 0, 0, w, h);
+        const px = cx.getImageData(0, 0, w, h).data;
+        const lum = (x, y) => { const i = (y * w + x) * 4; return 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]; };
+        const rows = [];
+        for (let y = 0; y < h - 1; y++) {
+          let s = 0;
+          for (let x = 0; x < w - 1; x++) s += Math.abs(lum(x, y) - lum(x + 1, y)) + Math.abs(lum(x, y) - lum(x, y + 1));
+          rows.push(s / w);
+        }
+        const peak = [...rows].sort((x, y) => x - y)[Math.floor(rows.length * 0.9)];
+        if (peak < 2) return resolve(null);
+        const busy = rows.map((v) => v > peak * 0.3);
+        const a = busy.indexOf(true), b = busy.lastIndexOf(true);
+        resolve(b - a + 1 < rows.length * 0.75 ? (a + b + 1) / 2 / h : null);
+      } catch { resolve(null); } // the pixels can't be read: keep the default
+    };
+    im.src = url;
+  });
+  detailCache.set(url, p);
+  return p;
+}
+
+async function centerArt(img) {
+  const c = await detailCenter(img.currentSrc || img.src);
+  if (c == null || !img.naturalWidth || Math.abs(c - 0.5) < 0.04) return;
+  const r = img.naturalHeight / img.naturalWidth; // square tile: the image is as wide as the tile at k = r
+  // Centering the detail exactly needs the image enlarged a little; a small enlargement is fine,
+  // a big one would crop too much, so then the image is only moved as far as it goes.
+  const k = Math.max(r, 0.5 / Math.min(c, 1 - c));
+  if (k > r * 1.15) {
+    img.style.objectPosition = `center ${(clamp((c * r - 0.5) / (r - 1), 0, 1) * 100).toFixed(1)}%`;
+    return;
+  }
+  Object.assign(img.style, {
+    left: '50%', right: 'auto', bottom: 'auto', width: 'auto', height: `${k * 100}%`,
+    top: `${(0.5 - c * k) * 100}%`, transform: 'translateX(-50%)', objectFit: 'fill',
+  });
+}
+
 function tileArt(game) {
   const art = el('div', 'art');
   const ph = el('div', 'ph', esc(game.name));
@@ -229,6 +286,7 @@ function tileArt(game) {
   img.decoding = 'async';
   img.draggable = false;
   art.append(ph, img);
+  img.addEventListener('load', () => centerArt(img));
   setSrc(img, game.cover);
   return art;
 }
