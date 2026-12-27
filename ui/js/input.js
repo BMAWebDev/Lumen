@@ -17,7 +17,8 @@ const BUTTONS = {
   // 8 = View / Share (left), 9 = Menu / Options (right). Button 16 (Guide / PS) is missing
   // on purpose: `guide.rs` reads it natively and emits the "guide" event; if it were mapped
   // here too, one press would open the quick menu and close it right away.
-  0: 'confirm', 1: 'back', 2: 'delete', 3: 'options', // 2 = square / X: deletes in the text popup only 8: 'menu', 9: 'options',
+  0: 'confirm', 1: 'back', 2: 'delete', 3: 'options', // 2 = square / X: deletes in the text popup only
+  8: 'menu', 9: 'options',
   4: 'prevTab', 5: 'nextTab', 6: 'first', 7: 'last', // LB / RB, LT / RT (L1 / R1, L2 / R2)
   12: 'up', 13: 'down', 14: 'left', 15: 'right',
   11: 'mode', // R3: changes the character set of the on-screen keyboard
@@ -34,7 +35,25 @@ const REPEAT_DELAY = 360;
 const REPEAT_RATE = 95;
 const STICK = 0.55;
 
+// Steam Input (and similar tools) can turn a controller into keyboard keys while the controller is
+// also read as a gamepad, so one press arrives twice. The source that fires an action first owns it
+// for a while: the same action from the other source is dropped (and any key is dropped while a
+// controller button is down, since the emulated key may differ from the button's action, as with
+// B arriving as Enter). Held directions get a longer window
+// because the emulated key only starts repeating after the OS repeat delay (~500 ms).
+const DUPLICATE_MS = 120;
+const DUPLICATE_DIR_MS = 700;
+const KEY_SETTLE_MS = 30;
+const PAD_ECHO_MS = 250; // keys this soon after any controller button come from the controller
+const duplicateWindow =(a) => (DIRS.has(a) ? DUPLICATE_DIR_MS : DUPLICATE_MS);
+
 export function createInput({ onAction, onDevice }) {
+  const lastKey = new Map(); // action -> time of the latest keyboard press that was handled
+  const lastPad = new Map(); // action -> time of the latest gamepad press that was handled
+  let padActivity = -Infinity; // the last moment a controller button was down
+  /** `true` if the other source handled this action a moment ago, so this one is an echo of it. */
+  const echo = (other, a, now) => now - (other.get(a) ?? -Infinity) < duplicateWindow(a);
+
   let device = 'keyboard';
   let pad = 'xbox'; // type of the last gamepad used: 'xbox' or 'playstation'
   const setDevice = (d, kind = pad) => {
@@ -54,9 +73,23 @@ export function createInput({ onAction, onDevice }) {
     if (!a) return;
     ev.preventDefault();
     if (ev.repeat && !DIRS.has(a)) return;
+    // With a controller connected the key waits a moment, so the gamepad loop can see the button
+    // that Steam Input turned into this key (the key can arrive first).
+    if (allPads().length) setTimeout(() => deliverKey(a), KEY_SETTLE_MS);
+    else deliverKey(a);
+  });
+
+  function deliverKey(a) {
+    // A controller button is down, or was a moment ago: the key is what Steam Input made of it
+    // (possibly a different key than the button's own action, e.g. B arriving as Enter, and possibly
+    // sent when the button is released). The gamepad loop handles the button itself.
+    const now = performance.now();
+    if (padHeld() || now - padActivity < PAD_ECHO_MS) return;
+    if (echo(lastPad, a, now)) return;
+    lastKey.set(a, now);
     setDevice('keyboard');
     onAction(a);
-  });
+  }
 
   // --- Wheel: one focus step per tick
   let wheelAt = 0;
@@ -89,6 +122,12 @@ export function createInput({ onAction, onDevice }) {
     startPolling();
   }
 
+  /** Whether a controller button (or stick direction) that Lumen uses is pressed at this very moment. */
+  function padHeld() {
+    return allPads().some((p) => p.buttons.some((b, i) => b.pressed && BUTTONS[i])
+      || Math.abs(p.axes[0] ?? 0) > STICK || Math.abs(p.axes[1] ?? 0) > STICK);
+  }
+
   function frame(now) {
     const pads = allPads();
     if (!pads.length) { polling = false; held.clear(); return; }
@@ -107,15 +146,22 @@ export function createInput({ onAction, onDevice }) {
       requestAnimationFrame(frame);
       return;
     }
+    const t = performance.now();
+    // `held` still has the buttons of the previous frame, so the frame of a release counts too.
+    if (active.size || held.size) padActivity = t;
     for (const [a, p] of active) {
       const h = held.get(a);
       if (!h) {
         held.set(a, { next: now + REPEAT_DELAY });
+        if (echo(lastKey, a, t)) continue;
+        lastPad.set(a, t);
         lastPadId = p.id;
         setDevice('gamepad', padKind(p));
         onAction(a);
       } else if (REPEATING.has(a) && now >= h.next) {
         h.next = now + REPEAT_RATE;
+        if (echo(lastKey, a, t)) continue;
+        lastPad.set(a, t);
         onAction(a, { repeat: true });
       }
     }
