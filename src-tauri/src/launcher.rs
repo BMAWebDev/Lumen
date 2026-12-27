@@ -44,6 +44,9 @@ pub fn launch(app: &AppHandle, id: &str) -> Result<(), String> {
             .find(|g| g.id == id)
             .cloned()
             .ok_or(crate::t!("The game is no longer in the library.", "Jocul nu mai există în bibliotecă."))?;
+        if !game.installed {
+            return Err(crate::t!("The game is not installed.", "Jocul nu este instalat.").into());
+        }
         s.running = Some(Running { id: id.to_string(), started: false });
         let stat = s.stats.entry(id.to_string()).or_default();
         stat.last_played = util::now();

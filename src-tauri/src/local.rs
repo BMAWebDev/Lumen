@@ -61,6 +61,7 @@ fn game(dir: &Path, name: &str, exe: &Path, args: Vec<String>) -> Game {
     Game {
         id: format!("local:{}", util::norm_path(&install)),
         source: "local".into(),
+        installed: true,
         name: name.to_string(),
         launch_uri: exe.to_string_lossy().into_owned(),
         launch_args: args,
@@ -189,6 +190,7 @@ pub fn manual_game(exe: &Path) -> Result<Game, String> {
     Ok(Game {
         id: format!("manual:{}", util::norm_path(&exe_s)),
         source: "local".into(),
+        installed: true,
         name,
         launch_uri: exe_s,
         launch_args: Vec::new(),

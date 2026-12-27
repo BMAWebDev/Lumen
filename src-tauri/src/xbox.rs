@@ -99,6 +99,7 @@ fn parse(out: &str) -> Result<Vec<Game>, String> {
         games.push(Game {
             id: format!("xbox:{family}"),
             source: "xbox".into(),
+            installed: true,
             name,
             install_dir: loc.clone(),
             launch_uri: format!("shell:AppsFolder\\{family}!{app_id}"),

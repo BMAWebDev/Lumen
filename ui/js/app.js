@@ -157,7 +157,7 @@ const isFavorite = (id) => S.favorites.includes(id);
 /** The games on the Favorites tab, the most recently played first. */
 function favoriteGames() {
   return S.games
-    .filter((g) => isFavorite(g.id))
+    .filter((g) => g.installed && isFavorite(g.id))
     .sort((a, b) => (stat(b.id).lastPlayed - stat(a.id).lastPlayed) || a.name.localeCompare(b.name, locale()));
 }
 
@@ -434,16 +434,17 @@ function renderLibrary(keepId) {
   S.libList = S.games.filter((g) => S.filter === 'all' || g.source === S.filter);
   grid.textContent = '';
   S.libEls = S.libList.map((g, i) => {
-    const tile = el('div', 'gtile');
+    const tile = el('div', 'gtile' + (g.installed ? '' : ' off'));
     const art = el('div', 'art');
     const clip = tileArt(g);
     clip.className = 'clip';
     clip.querySelector('img').loading = 'lazy';
-    art.appendChild(clip);
+    art.append(clip, el('div', 'ibar', '<i></i>'));
     tile.append(art, el('div', 'name', esc(g.name)));
     tile.addEventListener('click', () => {
       if (stack.length) return;
-      if (S.zone === 'grid' && S.libIndex === i) { sound.play('confirm'); launch(g); return; }
+      // A game that is not installed opens its install panel at once.
+      if (!g.installed || (S.zone === 'grid' && S.libIndex === i)) { S.zone = 'grid'; S.libIndex = i; updateFocus(); sound.play('confirm'); launch(g); return; }
       S.zone = 'grid'; S.libIndex = i; sound.play('move'); updateFocus(); scrollGrid();
     });
     grid.appendChild(tile);
@@ -464,6 +465,7 @@ function renderLibrary(keepId) {
   if (S.zone === 'grid' && !n) S.zone = 'filters';
   updateFocus();
   scrollGrid();
+  paintInstalls();
 }
 
 function gridCols(g = grid) {
@@ -1669,6 +1671,32 @@ async function pairBluetooth(d) {
 }
 
 // Steam and games with an uninstaller ask for confirmation in their own window; Xbox games are uninstalled directly.
+/** Uninstalls that continue in Steam or in a game's own uninstaller: id -> when they started. */
+S.uninstalls = {};
+const UNINSTALL_WAIT_MS = 15 * 60 * 1000;
+let uninstallTimer = null;
+
+function pollUninstalls() {
+  if (uninstallTimer || !Object.keys(S.uninstalls).length) return;
+  uninstallTimer = setTimeout(async () => {
+    uninstallTimer = null;
+    let gone = false;
+    for (const [id, since] of Object.entries(S.uninstalls)) {
+      let present = true;
+      try { present = await call('game_present', { id }); } catch { /* try again on the next tick */ }
+      if (!present) {
+        gone = true;
+        delete S.uninstalls[id];
+        toast(t('uninstall.done', { name: gameById(id)?.name || '' }));
+      } else if (Date.now() - since > UNINSTALL_WAIT_MS) {
+        delete S.uninstalls[id]; // cancelled, or finished some other way
+      }
+    }
+    if (gone) rescan();
+    pollUninstalls();
+  }, 3000);
+}
+
 function uninstallGame(g) {
   const run = async () => {
     try {
@@ -1679,6 +1707,10 @@ function uninstallGame(g) {
         S.games = S.games.filter((x) => x.id !== g.id);
         renderRow();
         renderLibrary();
+      } else {
+        // The uninstall finishes in another application: refresh the library once the game is gone.
+        S.uninstalls[g.id] = Date.now();
+        pollUninstalls();
       }
       toast(r.message);
     } catch (e) {
@@ -1742,6 +1774,7 @@ function applySettings() {
 
 /** The options of a game. `from` is where they were opened: the Favorites tab or the Library. */
 function openGameOptions(g, from) {
+  if (!g.installed) { pushOverlay(installPanel(g)); return; }
   const running = S.running?.id === g.id;
   const items = [
     ...(running && S.running.started ? [{ label: t('game.back'), action: () => resumeGame() }] : []),
@@ -1887,7 +1920,126 @@ function hideLaunch() {
 // ======================================================================
 // Launching games
 // ======================================================================
+// ----------------------------------------------------------------------
+// Installing games that are owned but not installed (Steam does the download in the background)
+// ----------------------------------------------------------------------
+/** Installations started from Lumen: id -> { phase: 'waiting' | 'downloading', done, total, since }. */
+S.installs = {};
+const installViews = new Set(); // the open install panels, redrawn on every progress update
+
+/** Waiting: Steam has not created the game's manifest yet (its own confirmation dialog may be open). */
+const INSTALL_WAIT_MS = 180000;
+
+async function startInstall(g) {
+  if (S.installs[g.id]) return;
+  try {
+    await call('install_game', { id: g.id });
+  } catch (e) {
+    toast(String(e), 'error');
+    return;
+  }
+  S.installs[g.id] = { phase: 'waiting', done: 0, total: 0, since: Date.now() };
+  paintInstalls();
+  pollInstalls();
+}
+
+let installTimer = null;
+function pollInstalls() {
+  if (installTimer || !Object.keys(S.installs).length) return;
+  installTimer = setTimeout(async () => {
+    installTimer = null;
+    await checkInstalls();
+    pollInstalls();
+  }, 1500);
+}
+
+async function checkInstalls() {
+  for (const [id, st] of Object.entries(S.installs)) {
+    let p = null;
+    try { p = await call('install_progress', { id }); } catch { /* try again on the next tick */ }
+    if (!p) {
+      // Cancelled in Steam, or the confirmation never came.
+      if (st.phase !== 'waiting' || Date.now() - st.since > INSTALL_WAIT_MS) delete S.installs[id];
+      continue;
+    }
+    if (p.installed) {
+      delete S.installs[id];
+      toast(t('install.done', { name: gameById(id)?.name || '' }));
+      rescan();
+      continue;
+    }
+    Object.assign(st, { phase: 'downloading', done: p.done, total: p.total });
+  }
+  paintInstalls();
+}
+
+const installPct = (st) => (st.total ? Math.min(100, Math.floor((st.done / st.total) * 100)) : 0);
+
+/** Updates the progress bars on the tiles and in the open install panels. */
+function paintInstalls() {
+  S.libList.forEach((g, i) => {
+    const tile = S.libEls[i];
+    const st = S.installs[g.id];
+    if (!tile) return;
+    tile.classList.toggle('installing', !!st);
+    const bar = tile.querySelector('.ibar i');
+    if (!bar) return;
+    bar.classList.toggle('wait', !!st && st.phase === 'waiting');
+    bar.style.width = st && st.phase === 'downloading' ? `${installPct(st)}%` : '';
+  });
+  installViews.forEach((draw) => draw());
+}
+
+/** The side panel of a game that is not installed: Install, then the progress of the download. */
+function installPanel(g) {
+  const panel = el('aside', 'panel');
+  panel.innerHTML = `<header><h2>${esc(g.name)}</h2><p>${esc(`${sourceName(g.source)} · ${t('game.notInstalled')}`)}</p></header>
+    <div class="inst" hidden><div class="bar"><i></i></div><p></p></div><ul></ul>`;
+  const ul = $('ul', panel);
+  const box = $('.inst', panel);
+  const bar = $('.bar i', box);
+  const text = $('p', box);
+
+  const draw = () => {
+    // The game got installed (the library was refreshed): the panel has nothing left to show.
+    if (gameById(g.id)?.installed) {
+      const i = stack.indexOf(overlay);
+      if (i >= 0) { stack.splice(i, 1); overlay.close(); syncScrim(); }
+      return;
+    }
+    const st = S.installs[g.id];
+    ul.textContent = '';
+    const li = el('li', 'item focused');
+    li.innerHTML = `<span>${esc(st ? t(st.phase === 'waiting' ? 'install.waiting' : 'install.downloading') : t('game.install'))}</span>${control({ busy: !!st })}`;
+    li.addEventListener('click', () => activate());
+    ul.appendChild(li);
+    box.hidden = !st;
+    if (!st) return;
+    const known = st.phase === 'downloading' && st.total > 0;
+    bar.classList.toggle('wait', !known);
+    bar.style.width = known ? `${installPct(st)}%` : '';
+    text.textContent = known ? `${installPct(st)}% · ${bytes(st.done)} / ${bytes(st.total)}` : t('install.waitingNote');
+  };
+  const activate = () => {
+    if (S.installs[g.id]) return;
+    sound.play('confirm');
+    startInstall(g);
+  };
+  const overlay = {
+    type: 'panel',
+    open() { document.body.appendChild(panel); installViews.add(draw); draw(); nextFrame().then(() => panel.classList.add('in')); },
+    close() { installViews.delete(draw); panel.classList.remove('in'); setTimeout(() => panel.remove(), 320); },
+    handle(a) {
+      if (a === 'confirm') activate();
+      else if (a === 'back') closeTop();
+      else if (a === 'menu') { closeAll(); sound.play('back'); }
+    },
+  };
+  return overlay;
+}
+
 async function launch(g) {
+  if (!g.installed) { pushOverlay(installPanel(g)); return; }
   if (S.running) {
     // "Play" on the game that is already running takes you back to it.
     if (S.running.id === g.id && S.running.started) resumeGame();

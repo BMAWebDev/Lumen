@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appinfo;
 mod art;
 mod audio;
 mod bluetooth;
@@ -191,7 +192,8 @@ fn scan_library(app: AppHandle) {
         games.extend(local::scan(&folders).into_iter().filter(|g| !taken.contains(&util::norm_path(&g.install_dir))));
         games.extend(manual);
         art::decorate(&mut games, &data_dir, online);
-        games.sort_by_key(|g| g.name.to_lowercase());
+        // Installed games first; the ones that are only owned come after, greyed out.
+        games.sort_by_key(|g| (!g.installed, g.name.to_lowercase()));
         if let Ok(mut s) = state.inner.lock() {
             s.games = games.clone();
             s.scanning = false;
@@ -221,6 +223,25 @@ fn open_platform(app: AppHandle, state: State<'_, AppState>, id: String) -> Resu
 #[tauri::command]
 fn launch_game(app: AppHandle, id: String) -> Result<(), String> {
     launcher::launch(&app, &id)
+}
+
+/// Asks the platform that owns a game to install it (Steam shows its own install dialog).
+#[tauri::command]
+fn install_game(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let game = {
+        let s = state.inner.lock().map_err(lock_err)?;
+        s.games.iter().find(|g| g.id == id).cloned().ok_or(t!("The game is no longer in the library.", "Jocul nu mai există în bibliotecă."))?
+    };
+    if game.installed || game.source != "steam" {
+        return Err(t!("This game is already installed.", "Acest joc este deja instalat.").into());
+    }
+    steam::install(id.trim_start_matches("steam:"))
+}
+
+/// The progress of a Steam installation started from Lumen (`None` while Steam has no record of it).
+#[tauri::command(async)]
+fn install_progress(id: String) -> Option<steam::Progress> {
+    steam::install_progress(id.strip_prefix("steam:")?)
 }
 
 #[tauri::command]
@@ -462,6 +483,23 @@ fn uninstall_game(state: State<'_, AppState>, id: String) -> Result<uninstall::O
         s.games.iter().find(|g| g.id == id).cloned().ok_or(t!("The game is no longer in the library.", "Jocul nu mai există în bibliotecă."))?
     };
     uninstall::run(&game)
+}
+
+/// Whether an installed game's folder is still on disk. After an uninstall that finishes in another
+/// application (Steam, a game's own uninstaller), this tells the interface when to refresh the library.
+#[tauri::command]
+fn game_present(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let s = state.inner.lock().map_err(lock_err)?;
+    Ok(s.games.iter().find(|g| g.id == id).is_some_and(|g| {
+        if !g.installed {
+            return false;
+        }
+        // Steam can leave files behind (saves, configs); its manifest disappears when the uninstall is done.
+        match id.strip_prefix("steam:") {
+            Some(app_id) => steam::install_progress(app_id).is_some(),
+            None => Path::new(&g.install_dir).exists(),
+        }
+    }))
 }
 
 #[tauri::command]
@@ -755,6 +793,9 @@ fn main() {
             detect_platforms,
             open_platform,
             launch_game,
+            install_game,
+            install_progress,
+            game_present,
             cancel_launch,
             close_game,
             resume_game,

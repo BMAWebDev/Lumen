@@ -83,13 +83,18 @@ const DATA = [
   ['Paper Skies', 'steam', 205, 245, 3, 0, 0, true],
   ['Moth & Mirror', 'steam', 290, 330, 1, 0, 0, false],
   ['Driftwood Atlas', 'local', 35, 200, 0, 0, 0, false],
+  ['Glass Harbor', 'steam', 160, 220, 2, 0, 0, false],
+  ['Embers of Vael', 'steam', 8, 300, 0, 0, 0, false],
 ];
+// Owned on Steam but not installed: shown greyed out.
+const NOT_INSTALLED = new Set(['Glass Harbor', 'Embers of Vael']);
 
 const games = DATA.map(([name, source, h1, h2, v, ago, play, hasLogo], i) => ({
   id: `${source}:${i}`,
   source,
   name,
-  installDir: `C:\\Games\\${name}`,
+  installed: !NOT_INSTALLED.has(name),
+  installDir: NOT_INSTALLED.has(name) ? '' : `C:\\Games\\${name}`,
   launchUri: '',
   cover: [cover(name, h1, h2, v)],
   hero: i % 5 === 4 ? [] : [hero(h1, h2, v)],
@@ -102,6 +107,7 @@ DATA.forEach(([, , , , , ago, play], i) => {
 });
 const settings = { desktopControl: false, desktopAutoKeyboard: true, desktopMouseSpeed: 6, desktopScrollSpeed: 6, desktopMap: {}, minimizeOnLaunch: true, pauseGame: true, sounds: true, music: true, onlineArt: true, reduceMotion: false, autostart: false, startOnPad: false, checkUpdates: true, language: 'en', gameFolders: [] };
 let running = null;
+const installs = {};
 let audioOut = 'a';
 const AUDIO = [['a', 'Speakers (Realtek Audio)'], ['b', 'Headphones (Razer Kraken)'], ['c', 'LG TV (NVIDIA High Definition Audio)']];
 let btPaired = [{ id: 'bt1', name: 'DualSense Wireless Controller', connected: true, paired: true, controller: true }, { id: 'bt2', name: 'Razer Kraken BT', connected: false, paired: true, controller: false }];
@@ -121,6 +127,19 @@ export async function invoke(cmd, args) {
       setTimeout(() => { if (running) { running.started = true; emit('game-started', { id: args.id, seconds: 0, detected: true }); } }, 1800);
       setTimeout(() => { if (running?.started) { running = null; emit('game-exited', { id: args.id, seconds: 4380, detected: true }); } }, 9000);
       return;
+    case 'game_present':
+      return !!games.find((g) => g.id === args.id)?.installed;
+    case 'install_game':
+      installs[args.id] = Date.now();
+      return;
+    case 'install_progress': {
+      const t0 = installs[args.id];
+      if (!t0 || Date.now() - t0 < 2500) return null;
+      const total = 12e9;
+      const done = Math.min(total, ((Date.now() - t0 - 2500) / 9000) * total);
+      if (done >= total) games.find((g) => g.id === args.id).installed = true;
+      return { installed: done >= total, done, total };
+    }
     case 'cancel_launch':
       if (running && !running.started) running = null;
       return;
@@ -193,6 +212,7 @@ export async function invoke(cmd, args) {
       const g = games.find((x) => x.id === args.id);
       if (!g) throw new Error('The game is no longer in the library.');
       if (g.source === 'local') throw new Error('The game has no uninstaller. Open the game location and delete the folder manually.');
+      if (g.source === 'steam') setTimeout(() => { g.installed = false; g.installDir = ''; }, 4000); // Steam finishes later
       if (g.source === 'steam') return { done: false, message: 'Confirm the uninstall in the Steam window, then refresh the library.' };
       games.splice(games.indexOf(g), 1);
       return { done: true, message: `${g.name} was uninstalled.` };

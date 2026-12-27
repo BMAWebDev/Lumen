@@ -3,6 +3,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Game {
@@ -11,7 +15,10 @@ pub struct Game {
     /// `steam`, `xbox` or `local`
     pub source: String,
     pub name: String,
-    /// The game folder; any process started from it counts as "the game".
+    /// `false` for a game the user owns on an installed platform but has not installed yet.
+    #[serde(default = "yes")]
+    pub installed: bool,
+    /// The game folder; any process started from it counts as "the game" (empty when not installed).
     pub install_dir: String,
     /// A URI (Steam, Xbox) or, for local games, the path of the executable.
     pub launch_uri: String,

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::model::Game;
-use crate::{platform, util, vdf};
+use crate::{appinfo, platform, util, vdf};
 
 /// Steam tools that are not games (redistributables, Proton, runtimes).
 const EXCLUDED_IDS: &[&str] = &[
@@ -29,10 +29,9 @@ enum Art {
     Logo,
 }
 
-pub fn scan(online_art: bool) -> Result<Vec<Game>, String> {
-    let root = platform::steam_root().ok_or(crate::t!("Steam is not installed on this PC.", "Steam nu este instalat pe acest PC."))?;
-
-    let mut libs = vec![root.clone()];
+/// The Steam library folders (the Steam folder itself and the ones added on other disks).
+fn libraries(root: &Path) -> Vec<PathBuf> {
+    let mut libs = vec![root.to_path_buf()];
     if let Ok(text) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
         let v = vdf::parse(&text);
         if let Some(lf) = v.get("libraryfolders") {
@@ -45,6 +44,60 @@ pub fn scan(online_art: bool) -> Result<Vec<Game>, String> {
     }
     let mut seen = HashSet::new();
     libs.retain(|p| seen.insert(util::norm_path(&p.to_string_lossy())));
+    libs
+}
+
+/// Starts Steam (minimized to the tray if it is not running yet) and asks it to install an app.
+/// If Steam is already running, the command is handed to that instance.
+pub fn install(app_id: &str) -> Result<(), String> {
+    if app_id.is_empty() || !app_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(crate::t!("Invalid game.", "Joc invalid.").into());
+    }
+    let root = platform::steam_root().ok_or(crate::t!("Steam is not installed on this PC.", "Steam nu este instalat pe acest PC."))?;
+    let exe = root.join("steam.exe");
+    if !exe.is_file() {
+        return Err(crate::t!("Steam is not installed on this PC.", "Steam nu este instalat pe acest PC.").into());
+    }
+    platform::hidden(&exe.to_string_lossy())
+        .args(["-silent", &format!("steam://install/{app_id}")])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// How far the installation of an app has got.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// Steam finished installing it.
+    pub installed: bool,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Reads the app's manifest (`None` until Steam creates it, and again once the installation is cancelled).
+pub fn install_progress(app_id: &str) -> Option<Progress> {
+    let root = platform::steam_root()?;
+    let file = format!("appmanifest_{app_id}.acf");
+    let text = libraries(&root).iter().find_map(|l| fs::read_to_string(l.join("steamapps").join(&file)).ok())?;
+    let v = vdf::parse(&text);
+    let st = v.get("AppState")?;
+    let num = |k: &str| st.str(k).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    // StateFlags: 2 update required, 4 fully installed, 256 update running, 512 paused,
+    // 1024 update started, 2048 uninstalling, 4096 backup running.
+    let flags = num("StateFlags");
+    let installed = flags & 4 != 0 && flags & (2 | 256 | 512 | 1024 | 2048 | 4096) == 0;
+    Some(Progress {
+        installed,
+        done: num("BytesDownloaded") + num("BytesStaged"),
+        total: num("BytesToDownload") + num("BytesToStage"),
+    })
+}
+
+pub fn scan(online_art: bool) -> Result<Vec<Game>, String> {
+    let root = platform::steam_root().ok_or(crate::t!("Steam is not installed on this PC.", "Steam nu este instalat pe acest PC."))?;
+
+    let libs = libraries(&root);
 
     let grids = grid_dirs(&root);
     let cache = root.join("appcache").join("librarycache");
@@ -76,6 +129,7 @@ pub fn scan(online_art: bool) -> Result<Vec<Game>, String> {
             games.push(Game {
                 id: format!("steam:{id}"),
                 source: "steam".into(),
+                installed: true,
                 name: name.to_string(),
                 install_dir: install.to_string_lossy().into_owned(),
                 launch_uri: format!("steam://rungameid/{id}"),
@@ -88,7 +142,69 @@ pub fn scan(online_art: bool) -> Result<Vec<Game>, String> {
             });
         }
     }
+    let installed: HashSet<u32> = ids.iter().filter_map(|i| i.parse().ok()).collect();
+    games.extend(owned_not_installed(&root, &installed, &grids, &cache, online_art));
     Ok(games)
+}
+
+/// The ids of the apps in the Steam library of every account that signed in on this PC: the apps
+/// with playtime or settings in `localconfig.vdf` and the ones whose library data Steam cached.
+fn owned_ids(root: &Path) -> HashSet<u32> {
+    let mut ids = HashSet::new();
+    let Ok(rd) = fs::read_dir(root.join("userdata")) else { return ids };
+    for account in rd.flatten() {
+        let config = account.path().join("config");
+        if let Ok(text) = fs::read_to_string(config.join("localconfig.vdf")) {
+            let v = vdf::parse(&text);
+            let apps = v
+                .get("UserLocalConfigStore")
+                .and_then(|s| s.get("Software"))
+                .and_then(|s| s.get("Valve"))
+                .and_then(|s| s.get("Steam"))
+                .and_then(|s| s.get("apps"));
+            for (k, _) in apps.map(|a| a.entries()).unwrap_or_default() {
+                ids.extend(k.parse::<u32>());
+            }
+        }
+        if let Ok(rd) = fs::read_dir(config.join("librarycache")) {
+            for f in rd.flatten() {
+                let name = f.file_name().to_string_lossy().to_string();
+                if let Some(id) = name.strip_suffix(".json").and_then(|s| s.parse::<u32>().ok()) {
+                    ids.insert(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// The games of the Steam library that are not installed on this PC, to show them greyed out.
+fn owned_not_installed(root: &Path, installed: &HashSet<u32>, grids: &[PathBuf], cache: &Path, online: bool) -> Vec<Game> {
+    let want: HashSet<u32> = owned_ids(root).difference(installed).copied().collect();
+    if want.is_empty() {
+        return Vec::new();
+    }
+    let mut apps = appinfo::read(&root.join("appcache"), &want);
+    apps.retain(|a| a.kind == "game" && !excluded(&a.id.to_string(), &a.name));
+    apps.into_iter()
+        .map(|a| {
+            let id = a.id.to_string();
+            Game {
+                id: format!("steam:{id}"),
+                source: "steam".into(),
+                installed: false,
+                name: a.name,
+                install_dir: String::new(),
+                launch_uri: format!("steam://install/{id}"),
+                launch_args: Vec::new(),
+                icon: None,
+                cover: art(&id, grids, cache, Art::Cover, online),
+                hero: art(&id, grids, cache, Art::Hero, online),
+                logo: art(&id, grids, cache, Art::Logo, online),
+                size_bytes: 0,
+            }
+        })
+        .collect()
 }
 
 /// The folders with custom images (`userdata/<account>/config/grid`).
