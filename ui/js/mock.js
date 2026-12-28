@@ -108,6 +108,7 @@ DATA.forEach(([, , , , , ago, play], i) => {
 const settings = { desktopControl: false, desktopAutoKeyboard: true, desktopMouseSpeed: 6, desktopScrollSpeed: 6, desktopMap: {}, minimizeOnLaunch: true, pauseGame: true, sounds: true, music: true, onlineArt: true, reduceMotion: false, autostart: false, startOnPad: false, checkUpdates: true, language: 'en', gameFolders: [] };
 let running = null;
 const installs = {};
+const accounts = {}; // connected store accounts: id -> user name
 let audioOut = 'a';
 const AUDIO = [['a', 'Speakers (Realtek Audio)'], ['b', 'Headphones (Razer Kraken)'], ['c', 'LG TV (NVIDIA High Definition Audio)']];
 let btPaired = [{ id: 'bt1', name: 'DualSense Wireless Controller', connected: true, paired: true, controller: true }, { id: 'bt2', name: 'Razer Kraken BT', connected: false, paired: true, controller: false }];
@@ -132,6 +133,8 @@ export async function invoke(cmd, args) {
     case 'install_game':
       installs[args.id] = Date.now();
       return;
+    case 'install_space':
+      return { size: 62e9, free: 214e9, drive: 'D:' };
     case 'install_progress': {
       const t0 = installs[args.id];
       if (!t0 || Date.now() - t0 < 2500) return null;
@@ -217,10 +220,29 @@ export async function invoke(cmd, args) {
       games.splice(games.indexOf(g), 1);
       return { done: true, message: `${g.name} was uninstalled.` };
     }
+    case 'accounts_list':
+      return [
+        { id: 'epic', name: 'Epic Games', loginUrl: 'https://example.invalid/login', connected: !!accounts.epic, user: accounts.epic || '', syncedAt: accounts.epic ? Math.floor(Date.now() / 1000) : 0, count: accounts.epic ? 12 : 0 },
+        { id: 'ubisoft', name: 'Ubisoft Connect', loginUrl: null, connected: !!accounts.ubisoft, user: accounts.ubisoft || '', syncedAt: accounts.ubisoft ? Math.floor(Date.now() / 1000) : 0, count: accounts.ubisoft ? 7 : 0 },
+      ];
+    case 'account_open_login':
+      return;
+    case 'account_login':
+      // Ubisoft asks for a verification code once, as an account with two-factor authentication does.
+      if (args.id === 'ubisoft' && args.fields.email && !args.fields.code) return { status: 'needsCode', note: 'Ubisoft sent a verification code. Enter it to finish.' };
+      accounts[args.id] = args.id === 'epic' ? 'Player One' : 'player.one';
+      return { status: 'connected', note: '' };
+    case 'account_logout':
+      delete accounts[args.id];
+      return;
+    case 'account_sync':
+      return accounts[args.id] ? 12 : 0;
     case 'detect_platforms':
-      return [['steam', 'Steam'], ['epic', 'Epic Games Store'], ['gog', 'GOG Galaxy'], ['ea', 'EA app'], ['battlenet', 'Battle.net'], ['xbox', 'Xbox']].map(([id, name]) => ({ id, name, icon: id === 'gog' || id === 'ea' ? null : uri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="6" y="6" width="52" height="52" rx="12" fill="#fff"/><text x="32" y="43" text-anchor="middle" font-size="32" font-weight="800" fill="#223">${name[0]}</text></svg>`) }));
+      return [['steam', 'Steam'], ['epic', 'Epic Games Store'], ['gog', 'GOG Galaxy'], ['ea', 'EA app'], ['battlenet', 'Battle.net'], ['xbox', 'Xbox']].map(([id, name]) => ({ id, name, icon: id === 'gog' || id === 'ea' ? null : uri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="6" y="6" width="52" height="52" rx="12" fill="#fff"/><text x="32" y="43" text-anchor="middle" font-size="32" font-weight="800" fill="#223">${name[0]}</text></svg>`) })).concat({ id: 'ubisoft', name: 'Ubisoft Connect', icon: null, installed: false });
     case 'open_platform':
       return;
+    case 'uninstall_platform':
+      return 'Follow the uninstaller\'s steps.';
     case 'audio_outputs':
       return AUDIO.map(([id, name]) => ({ id, name, current: id === audioOut }));
     case 'set_audio_output':

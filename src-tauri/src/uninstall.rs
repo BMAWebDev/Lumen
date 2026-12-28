@@ -62,11 +62,18 @@ fn xbox(_g: &Game) -> Result<Outcome, String> {
 /// Games in folders have no record in Windows; we use the uninstaller in their folder
 /// (`unins000.exe` etc.), if there is one. We never delete files ourselves.
 fn local(g: &Game) -> Result<Outcome, String> {
-    let exe = find_uninstaller(Path::new(&g.install_dir))
-        .ok_or(crate::t!(
-            "The game has no uninstaller. Open the game location and delete the folder manually.",
-            "Jocul nu are dezinstalator. Deschide locația jocului și șterge folderul manual."
-        ))?;
+    let exe = find_uninstaller(Path::new(&g.install_dir)).ok_or_else(|| {
+        // Ubisoft Connect and Epic keep a record of their games: deleting the folder would leave it behind.
+        if matches!(g.source.as_str(), "ubisoft" | "epic") {
+            crate::t!("Uninstall this game from its launcher's library.", "Dezinstalează jocul din biblioteca launcherului său.").to_string()
+        } else {
+            crate::t!(
+                "The game has no uninstaller. Open the game location and delete the folder manually.",
+                "Jocul nu are dezinstalator. Deschide locația jocului și șterge folderul manual."
+            )
+            .to_string()
+        }
+    })?;
     platform::run_exe(&exe, &[])?;
     Ok(Outcome { done: false, message: crate::t!("Follow the uninstaller's steps, then refresh the library.", "Urmează pașii dezinstalatorului, apoi reîmprospătează biblioteca.").into() })
 }

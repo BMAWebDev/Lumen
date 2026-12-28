@@ -76,6 +76,17 @@ pub fn base64(data: &[u8]) -> String {
     s
 }
 
+pub fn hex_encode(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
 /// Encodes a script for `powershell -EncodedCommand` (UTF-16LE + base64).
 pub fn powershell_encode(script: &str) -> String {
     let mut bytes = Vec::with_capacity(script.len() * 2);

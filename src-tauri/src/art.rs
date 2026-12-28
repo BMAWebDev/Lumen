@@ -72,6 +72,12 @@ fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// The Steam page found for a game of another source, if any.
+pub fn steam_id(data_dir: &Path, game_id: &str) -> Option<u32> {
+    let cache: HashMap<String, Entry> = store::load(data_dir, "art.json");
+    cache.get(game_id)?.steam
+}
+
 /// Fills in the images of local games (from the cache or, when needed, from disk and Steam).
 pub fn decorate(games: &mut [Game], data_dir: &Path, online: bool) {
     let mut cache: HashMap<String, Entry> = store::load(data_dir, "art.json");
@@ -79,7 +85,9 @@ pub fn decorate(games: &mut [Game], data_dir: &Path, online: bool) {
     let _ = fs::create_dir_all(&dir);
     let mut changed = false;
 
-    for g in games.iter_mut().filter(|g| g.source == "local") {
+    // Everything that is not read from Steam or Xbox has no art of its own: it gets the executable's icon
+    // and, when the game also has a Steam page, the official images.
+    for g in games.iter_mut().filter(|g| !matches!(g.source.as_str(), "steam" | "xbox")) {
         let e = cache.entry(g.id.clone()).or_default();
         let need_icon = !e.icon_tried || e.icon.as_ref().is_some_and(|p| !Path::new(p).is_file());
         let need_steam = online && !e.steam_tried;
@@ -109,7 +117,8 @@ pub fn decorate(games: &mut [Game], data_dir: &Path, online: bool) {
             changed = true;
         }
         g.icon = e.icon.clone();
-        if let (true, Some(id)) = (online, e.steam) {
+        // A store's own images (Epic gives them for the games it lists) win over the Steam ones.
+        if let (true, Some(id), true) = (online, e.steam, g.cover.is_empty()) {
             let (cover, hero, logo) = steam::cdn_art(id);
             g.cover = cover;
             g.hero = hero;

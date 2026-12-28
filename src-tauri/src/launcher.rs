@@ -55,8 +55,16 @@ pub fn launch(app: &AppHandle, id: &str) -> Result<(), String> {
         (game, s.settings.minimize_on_launch)
     };
 
-    let started = if game.source == "local" {
-        platform::run_exe(&game.launch_uri, &game.launch_args)
+    // Local, GOG and the Epic games Lumen installed start their own executable; the rest go through a
+    // URI (Steam, Xbox, Ubisoft, Epic).
+    let started = if game.source == "local" || std::path::Path::new(&game.launch_uri).is_file() {
+        let mut args = game.launch_args.clone();
+        if game.source == "epic" {
+            if let Some(dir) = app.state::<AppState>().inner.lock().ok().map(|s| s.data_dir.clone()) {
+                args.extend(crate::epic_install::sign_in_args(&dir, &game));
+            }
+        }
+        platform::run_exe(&game.launch_uri, &args)
     } else {
         platform::open_uri(&game.launch_uri)
     };

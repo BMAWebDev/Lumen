@@ -15,6 +15,9 @@ pub struct Game {
     /// `steam`, `xbox` or `local`
     pub source: String,
     pub name: String,
+    /// What kind of copy this is: `""` (the full game), `"free"` (free to play), `"trial"` or `"demo"`.
+    #[serde(default)]
+    pub kind: String,
     /// `false` for a game the user owns on an installed platform but has not installed yet.
     #[serde(default = "yes")]
     pub installed: bool,

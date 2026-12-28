@@ -105,6 +105,7 @@ fn parse(out: &str) -> Result<Vec<Game>, String> {
             launch_uri: format!("shell:AppsFolder\\{family}!{app_id}"),
             launch_args: Vec::new(),
             icon: None,
+            kind: String::new(),
             cover,
             hero,
             logo: Vec::new(),

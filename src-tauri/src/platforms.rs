@@ -36,6 +36,8 @@ const DEFS: &[Def] = &[
         id: "epic",
         name: "Epic Games Store",
         launch: Launch::Exe(&[
+            // Newer installers put it straight in the launcher folder, under %LOCALAPPDATA%.
+            r"Epic Games\Launcher\EpicGamesLauncher.exe",
             r"Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
             r"Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe",
         ]),
@@ -66,6 +68,8 @@ pub struct Platform {
     pub name: String,
     /// The platform's own icon (a PNG cached in the data folder), when it could be extracted.
     pub icon: Option<String>,
+    /// `false` for a store whose account is connected while its launcher is not on this PC.
+    pub installed: bool,
 }
 
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -100,6 +104,83 @@ fn installed(def: &Def) -> bool {
     match &def.launch {
         Launch::Exe(_) => find_exe(def).is_some(),
         Launch::Shell { package_dir, .. } => env_dir("LOCALAPPDATA").is_some_and(|d| d.join("Packages").join(package_dir).is_dir()),
+    }
+}
+
+/// Whether the launcher with this id is installed on this PC.
+pub fn is_installed(id: &str) -> bool {
+    DEFS.iter().find(|d| d.id == id).is_some_and(installed)
+}
+
+pub fn name(id: &str) -> Option<&'static str> {
+    DEFS.iter().find(|d| d.id == id).map(|d| d.name)
+}
+
+/// The official page to download a launcher from, for the stores whose games can be listed from an account.
+pub fn download_url(id: &str) -> Option<&'static str> {
+    match id {
+        "epic" => Some("https://store.epicgames.com/download"),
+        "ubisoft" => Some("https://ubisoftconnect.com/"),
+        "gog" => Some("https://www.gog.com/galaxy"),
+        _ => None,
+    }
+}
+
+/// The name each launcher has in Windows' list of installed programs.
+fn program_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "steam" => "Steam",
+        "epic" => "Epic Games Launcher",
+        "gog" => "GOG GALAXY",
+        "ea" => "EA app",
+        "origin" => "Origin",
+        "ubisoft" => "Ubisoft Connect",
+        "battlenet" => "Battle.net",
+        "rockstar" => "Rockstar Games Launcher",
+        "riot" => "Riot Client",
+        "amazon" => "Amazon Games",
+        "itch" => "itch",
+        _ => return None,
+    })
+}
+
+/// Splits the uninstall command Windows keeps for a program into the executable and its arguments.
+fn parse_uninstall(command: &str) -> Option<(String, Vec<String>)> {
+    let command = command.trim();
+    // Windows Installer packages: `/I{...}` would open the repair dialog, so always ask to remove.
+    if command.to_ascii_lowercase().contains("msiexec") {
+        let start = command.find('{')?;
+        let end = start + command[start..].find('}')?;
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        return Some((format!(r"{system}\System32\msiexec.exe"), vec!["/x".into(), command[start..=end].to_string()]));
+    }
+    let (exe, rest) = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        // Unquoted paths may hold spaces: the executable ends at `.exe`.
+        None => command.split_at(command.to_ascii_lowercase().find(".exe")? + 4),
+    };
+    Some((exe.to_string(), rest.split_whitespace().map(str::to_owned).collect()))
+}
+
+/// The uninstall command Windows keeps for a launcher (empty when it has none).
+fn uninstall_command(id: &str) -> Result<String, String> {
+    let Some(name) = program_name(id) else { return Ok(String::new()) };
+    let script = format!(
+        "$keys = 'HKLM:\\SOFTWARE\\WOW6432Node', 'HKLM:\\SOFTWARE', 'HKCU:\\SOFTWARE' | ForEach-Object {{ \"$_\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*\" }}\n\
+         Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object {{ \"$($_.DisplayName)\".Trim() -eq {} }} | Select-Object -First 1 -ExpandProperty UninstallString",
+        ps_str(name)
+    );
+    platform::powershell_timeout(&script, 30)
+}
+
+/// Starts the launcher's own uninstaller, which asks the user before removing anything. `false` when
+/// Windows has no uninstall command for it (Xbox): the list of installed apps is opened instead.
+pub fn uninstall(id: &str) -> Result<bool, String> {
+    let def = DEFS.iter().find(|d| d.id == id).ok_or(crate::t!("Unknown platform.", "Platformă necunoscută."))?;
+    let command = uninstall_command(def.id)?;
+    match parse_uninstall(&command) {
+        Some((exe, args)) => platform::run_exe(&exe, &args).map(|()| true),
+        None => platform::open_uri("ms-settings:appsfeatures").map(|()| false),
     }
 }
 
@@ -193,11 +274,16 @@ fn icons(found: &[&Def], data_dir: &Path) -> Vec<Option<String>> {
     found.iter().map(|d| Some(path(d)).filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())).collect()
 }
 
-/// Every supported platform that is installed on this PC, with its real icon.
-pub fn detect(data_dir: &Path) -> Vec<Platform> {
+/// Every supported platform that is installed on this PC, with its real icon, followed by the ones
+/// only known from a connected account.
+pub fn detect(data_dir: &Path, connected: &[String]) -> Vec<Platform> {
     let found: Vec<&Def> = DEFS.iter().filter(|d| installed(d)).collect();
     let icons = icons(&found, data_dir);
-    found.iter().zip(icons).map(|(d, icon)| Platform { id: d.id.into(), name: d.name.into(), icon }).collect()
+    let mut all: Vec<Platform> = found.iter().zip(icons).map(|(d, icon)| Platform { id: d.id.into(), name: d.name.into(), icon, installed: true }).collect();
+    let missing = DEFS.iter().filter(|d| connected.iter().any(|c| c == d.id) && !all.iter().any(|p| p.id == d.id));
+    let missing: Vec<Platform> = missing.map(|d| Platform { id: d.id.into(), name: d.name.into(), icon: None, installed: false }).collect();
+    all.extend(missing);
+    all
 }
 
 /// `true` when the window in front belongs to one of the installed platforms (Steam, Epic, Xbox...).
@@ -325,6 +411,27 @@ pub fn open(id: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Looks up the real uninstall commands, without running them:
+    /// `cargo test real_uninstall_commands -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_uninstall_commands() {
+        for id in ["steam", "epic", "ubisoft", "riot"] {
+            println!("{id}: {:?}", super::uninstall_command(id).map(|c| super::parse_uninstall(&c)));
+        }
+    }
+
+    #[test]
+    fn uninstall_commands_are_split() {
+        let split = super::parse_uninstall;
+        assert_eq!(split(r"C:\Program Files (x86)\Steam\uninstall.exe"), Some((r"C:\Program Files (x86)\Steam\uninstall.exe".into(), vec![])));
+        assert_eq!(split(r#""D:\Riot Games\Client.exe" --uninstall-product=x"#), Some((r"D:\Riot Games\Client.exe".into(), vec!["--uninstall-product=x".into()])));
+        let (exe, args) = split("MsiExec.exe /I{ABC-1}").unwrap();
+        assert!(exe.ends_with("msiexec.exe"));
+        assert_eq!(args, ["/x", "{ABC-1}"]);
+        assert_eq!(split(""), None);
+    }
+
     use super::*;
 
     #[test]
@@ -378,7 +485,7 @@ mod live {
     #[ignore]
     fn detect_with_icons() {
         let dir = std::env::temp_dir().join("lumen-platform-test");
-        for p in super::detect(&dir) {
+        for p in super::detect(&dir, &[]) {
             println!("{:12} {:24} icon={:?}", p.id, p.name, p.icon);
         }
     }

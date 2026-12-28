@@ -54,7 +54,7 @@ function bytes(n) {
   return `${gb.toLocaleString(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits })} GB`;
 }
 
-const sourceName = (src) => (src === 'local' ? t('source.local') : { steam: 'Steam', xbox: 'Xbox' }[src] || src);
+const sourceName = (src) => (src === 'local' ? t('source.local') : { steam: 'Steam', xbox: 'Xbox', ubisoft: 'Ubisoft Connect', epic: 'Epic Games', gog: 'GOG' }[src] || src);
 // The clock follows the Windows setting (24-hour or 12-hour); until it is known, the language's own default applies.
 let clock24 = null;
 const timeNow = () => new Date().toLocaleTimeString(locale(), {
@@ -415,6 +415,7 @@ function renderDetail(force) {
         [t('fact.platform'), `<span class="platform ${g.source}">${esc(sourceName(g.source))}</span>`],
         [t('fact.lastPlayed'), esc(relTime(st.lastPlayed))],
       ];
+      if (kindName(g)) facts.push([t('fact.type'), esc(kindName(g))]);
       if (st.playtimeSec) facts.push([t('fact.timePlayed'), esc(duration(st.playtimeSec))]);
       if (g.sizeBytes) facts.push([t('fact.diskSpace'), esc(bytes(g.sizeBytes))]);
       renderActions();
@@ -471,6 +472,9 @@ const grid = $('#grid');
 const filtersEl = $('#filters');
 
 // Shorter names for the filter chips (the platform's full name is used for the rest).
+// Only trials and demos are labeled: full and free-to-play games need no warning.
+const isOwnInstall = (g) => g.source === 'gog' || g.source === 'epic';
+const kindName = (g) => (g.kind === 'trial' || g.kind === 'demo' ? t(`kind.${g.kind}`) : '');
 const CHIP_NAMES = { epic: 'Epic', gog: 'GOG', ea: 'EA', ubisoft: 'Ubisoft', rockstar: 'Rockstar', riot: 'Riot', amazon: 'Amazon' };
 
 /** The filters: All, then every platform found on this PC (and any other source with games), then Local. */
@@ -586,6 +590,7 @@ function renderLibrary(keepId) {
     clip.className = 'clip';
     clip.querySelector('img').loading = 'lazy';
     art.append(clip, el('div', 'ibar', '<i></i>'));
+    if (kindName(g)) art.append(el('div', `kind ${g.kind}`, esc(kindName(g))));
     tile.append(art, el('div', 'name', esc(g.name)));
     tile.addEventListener('click', () => {
       if (stack.length) return;
@@ -647,7 +652,8 @@ let platLoaded = false;
 function renderPlatforms() {
   platGrid.textContent = '';
   S.platEls = S.platforms.map((p, i) => {
-    const tile = el('div', 'gtile');
+    // Greyed out, like a game that is not installed, when only its account is here.
+    const tile = el('div', p.installed === false ? 'gtile off' : 'gtile');
     const art = el('div', 'art');
     const clip = el('div', 'clip');
     const face = el('div', 'ptile');
@@ -667,6 +673,12 @@ function renderPlatforms() {
       if (stack.length) return;
       if (S.zone === 'plat' && S.platIndex === i) { sound.play('confirm'); openPlatform(p); return; }
       S.zone = 'plat'; S.platIndex = i; sound.play('move'); updateFocus();
+    });
+    tile.addEventListener('contextmenu', () => {
+      if (stack.length) return;
+      S.zone = 'plat'; S.platIndex = i; updateFocus();
+      sound.play('confirm');
+      openPlatformOptions(p);
     });
     platGrid.appendChild(tile);
     return tile;
@@ -690,8 +702,39 @@ async function loadPlatforms() {
 async function openPlatform(p) {
   try {
     await call('open_platform', { id: p.id });
-    toast(t('plat.opening', { name: p.name }));
+    toast(t(p.installed === false ? 'plat.download' : 'plat.opening', { name: p.name }));
   } catch (e) { toast(String(e), 'error'); }
+}
+
+/** The side panel of a platform: open it (or get it) and uninstall it. */
+function openPlatformOptions(p) {
+  const here = p.installed !== false;
+  const items = [{ label: t(here ? 'hint.open' : 'plat.get'), action: () => { closeTop(true); openPlatform(p); } }];
+  if (here) {
+    items.push({
+      label: t('opt.uninstall'),
+      danger: true,
+      action: () => confirmPanel(t('uninstall.title', { name: p.name }), t('plat.uninstall.note'), t('uninstall.confirm'), () => uninstallPlatform(p)),
+    });
+  }
+  pushOverlay(listPanel({ title: p.name, note: t(here ? 'plat.installed' : 'plat.missing'), items }));
+}
+
+async function uninstallPlatform(p) {
+  closeAll();
+  toast(t('uninstall.progress', { name: p.name }));
+  try { toast(await call('uninstall_platform', { id: p.id })); } catch (e) { toast(String(e), 'error'); return; }
+  // The uninstaller runs on its own: watch for the launcher to disappear (ten minutes at most).
+  let tries = 200;
+  const check = async () => {
+    let list;
+    try { list = (await call('detect_platforms')) || []; } catch { return; }
+    if (!list.some((x) => x.id === p.id && x.installed !== false)) {
+      loadPlatforms();
+      toast(t('uninstall.done', { name: p.name }));
+    } else if (--tries > 0) setTimeout(check, 3000);
+  };
+  setTimeout(check, 3000);
 }
 
 function platformsAction(a) {
@@ -705,6 +748,7 @@ function platformsAction(a) {
     if (S.platIndex < cols) { goTabs(2); return; }
     ni = S.platIndex - cols;
   } else if (a === 'confirm') { const p = S.platforms[S.platIndex]; if (p) { sound.play('confirm'); openPlatform(p); } return; }
+  else if (a === 'options') { const p = S.platforms[S.platIndex]; if (p) { sound.play('confirm'); openPlatformOptions(p); } return; }
   else if (a === 'back') { sound.play('back'); showView('home'); return; }
   if (ni !== S.platIndex) { S.platIndex = ni; sound.play('move'); updateFocus(); }
   else if (a === 'left' || a === 'right') bump(S.platEls[S.platIndex], a === 'left' ? -1 : 1);
@@ -1077,6 +1121,7 @@ function settingsCats() {
         ],
       }),
     },
+    { id: 'accounts', label: t('set.accounts'), icon: icons.user, load: accountsLoad },
     { id: 'audio', label: t('set.audio'), icon: icons.speaker, load: audioLoad },
     { id: 'video', label: t('set.video'), icon: icons.monitor, load: videoLoad },
     { id: 'controllers', label: t('controllers.title'), icon: icons.gamepad, load: controllersLoad },
@@ -1185,6 +1230,79 @@ function settingsAction(a) {
     if (ni !== S.setIndex) { S.setIndex = ni; sound.play('move'); updateFocus(); }
   } else if (a === 'confirm') activateSetting();
   else if (a === 'left' || a === 'back') { S.zone = 'scat'; sound.play('back'); updateFocus(); }
+}
+
+// ----------------------------------------------------------------------
+// Store accounts: the games owned on Epic, Ubisoft... are listed even when they are not installed
+// ----------------------------------------------------------------------
+async function accountsLoad() {
+  const list = (await call('accounts_list')) || [];
+  const items = [];
+  for (const a of list) {
+    if (!a.connected) {
+      items.push({ group: a.name, label: t('accounts.connect'), desc: t('accounts.none'), action: () => connectAccount(a) });
+      continue;
+    }
+    items.push({
+      group: a.name,
+      label: t('accounts.update'),
+      desc: `${t('accounts.connectedAs', { user: a.user })} · ${t('accounts.games', { n: a.count, when: relTime(a.syncedAt) })}`,
+      action: () => syncAccount(a),
+    });
+    items.push({
+      label: t('accounts.disconnect'),
+      danger: true,
+      action: () => confirmPanel(a.name, t('accounts.disconnect.note', { name: a.name }), t('accounts.disconnect'), () => disconnectAccount(a)),
+    });
+  }
+  return { note: t('accounts.note'), items };
+}
+
+/** One text question; Back leaves the whole connection flow. */
+function askAccount(title, note, onDone, { secret = false, maxLength = 120 } = {}) {
+  pushOverlay(textPanel({
+    title, note, secret, maxLength,
+    onSubmit: (v) => { closeTop(); if (v.trim()) onDone(v.trim()); },
+  }));
+}
+
+/** Connects an account: a code from the store's web page (Epic) or e-mail and password (Ubisoft), then the extra code if asked. */
+async function connectAccount(a) {
+  const finish = async (fields) => {
+    toast(t('accounts.working'));
+    let r;
+    try { r = await call('account_login', { id: a.id, fields }); } catch (e) { toast(String(e), 'error'); return; }
+    if (r.status === 'needsCode') { askAccount(t('accounts.verify.title'), r.note, (code) => finish({ code }), { maxLength: 20 }); return; }
+    toast(t('accounts.connected', { name: a.name }));
+    if (r.note) toast(r.note, 'error');
+    if (S.view === 'settings') renderSettings();
+    rescan(false);
+  };
+  if (a.loginUrl) {
+    try { await call('account_open_login', { id: a.id }); } catch (e) { toast(String(e), 'error'); return; }
+    askAccount(t('accounts.code.title', { name: a.name }), t(a.id === 'gog' ? 'accounts.code.note.gog' : 'accounts.code.note'), (code) => finish({ code }), { maxLength: 2000 });
+    return;
+  }
+  const note = t('accounts.email.note', { name: a.name });
+  askAccount(t('accounts.email.title'), note, (email) =>
+    askAccount(t('accounts.password.title'), note, (password) => finish({ email, password }), { secret: true }));
+}
+
+async function syncAccount(a) {
+  toast(t('accounts.working'));
+  try {
+    const n = await call('account_sync', { id: a.id });
+    toast(t('accounts.updated', { n }));
+  } catch (e) { toast(String(e), 'error'); return; }
+  if (S.view === 'settings') renderSettings();
+  rescan(false);
+}
+
+async function disconnectAccount(a) {
+  try { await call('account_logout', { id: a.id }); } catch (e) { toast(String(e), 'error'); return; }
+  toast(t('accounts.disconnected', { name: a.name }));
+  if (S.view === 'settings') renderSettings();
+  rescan(false);
 }
 
 /** Language picker. The choice is saved by the backend, which also uses it for its own messages. */
@@ -1678,12 +1796,14 @@ function createKeyboard({ insert, deleteChar, moveCaret, onCancel, onDone, label
  * Text popup with an on-screen keyboard docked at the bottom, laid out like the console ones.
  * Physical keyboard: type in the field, Enter saves, Escape cancels. The keys also work with the mouse.
  */
-function textPanel({ title, note, value = '', placeholder = '', maxLength = 40, onSubmit, onInput, onClose }) {
+function textPanel({ title, note, value = '', placeholder = '', maxLength = 40, secret = false, onSubmit, onInput, onClose }) {
   const panel = el('div', 'dialog');
   panel.setAttribute('role', 'dialog');
   panel.innerHTML = `<header><h2>${esc(title)}</h2>${note ? `<p>${esc(note)}</p>` : ''}</header>`;
   const input = el('input', 'name-field');
-  input.type = 'text';
+  // A password is hidden as it is typed.
+  input.type = secret ? 'password' : 'text';
+  if (secret) input.autocomplete = 'off';
   input.maxLength = maxLength;
   input.value = value;
   input.placeholder = placeholder;
@@ -2099,6 +2219,8 @@ const installViews = new Set(); // the open install panels, redrawn on every pro
 
 /** Waiting: Steam has not created the game's manifest yet (its own confirmation dialog may be open). */
 const INSTALL_WAIT_MS = 180000;
+/** Other stores download in their own launcher and only tell when the game is there, so Lumen waits much longer. */
+const installWaitMs = (id) => (gameById(id)?.source === 'steam' ? INSTALL_WAIT_MS : 60 * 60 * 1000);
 
 async function startInstall(g) {
   if (S.installs[g.id]) return;
@@ -2129,7 +2251,7 @@ async function checkInstalls() {
     try { p = await call('install_progress', { id }); } catch { /* try again on the next tick */ }
     if (!p) {
       // Cancelled in Steam, or the confirmation never came.
-      if (st.phase !== 'waiting' || Date.now() - st.since > INSTALL_WAIT_MS) delete S.installs[id];
+      if (st.phase !== 'waiting' || Date.now() - st.since > installWaitMs(id)) delete S.installs[id];
       continue;
     }
     if (p.installed) {
@@ -2138,7 +2260,12 @@ async function checkInstalls() {
       rescan();
       continue;
     }
-    Object.assign(st, { phase: 'downloading', done: p.done, total: p.total });
+    if (p.error) {
+      delete S.installs[id];
+      toast(p.error, 'error');
+      continue;
+    }
+    Object.assign(st, { phase: 'downloading', done: p.done, total: p.total, installing: p.installing });
   }
   paintInstalls();
 }
@@ -2163,8 +2290,24 @@ function paintInstalls() {
 /** The side panel of a game that is not installed: Install, then the progress of the download. */
 function installPanel(g) {
   const panel = el('aside', 'panel');
-  panel.innerHTML = `<header><h2>${esc(g.name)}</h2><p>${esc(`${sourceName(g.source)} · ${t('game.notInstalled')}`)}</p></header>
-    <div class="inst" hidden><div class="bar"><i></i></div><p></p></div><ul></ul>`;
+  panel.innerHTML = `<header><h2>${esc(g.name)}</h2><p>${esc([sourceName(g.source), kindName(g), t('game.notInstalled')].filter(Boolean).join(' · '))}</p></header>
+    <dl class="space"></dl><div class="inst" hidden><div class="bar"><i></i></div><p></p></div><ul></ul>`;
+  // Size and free space are asked once, when the panel opens.
+  const drawSpace = (space) => {
+    const short = space?.size && space.free != null && space.free < space.size;
+    const value = (v) => (space ? v : '…');
+    const rows = [
+      [t('space.size'), value(space?.size ? `≈ ${bytes(space.size)}` : t('space.unknown'))],
+      [t('space.free', { drive: space?.drive || '' }), value(space?.free != null ? bytes(space.free) || '0 GB' : t('space.unknown'))],
+      [t('space.after'), value(short ? t('space.short', { size: bytes(space.size - space.free) })
+        : space?.size && space.free != null ? `≈ ${bytes(space.free - space.size) || '0 GB'}` : t('space.unknown'))],
+    ];
+    const list = $('.space', panel);
+    list.classList.toggle('short', !!short);
+    list.innerHTML = rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
+  };
+  drawSpace(null);
+  call('install_space', { id: g.id }).then(drawSpace, () => drawSpace({}));
   const ul = $('ul', panel);
   const box = $('.inst', panel);
   const bar = $('.bar i', box);
@@ -2179,16 +2322,27 @@ function installPanel(g) {
     }
     const st = S.installs[g.id];
     ul.textContent = '';
-    const li = el('li', 'item focused');
-    li.innerHTML = `<span>${esc(st ? t(st.phase === 'waiting' ? 'install.waiting' : 'install.downloading') : t('game.install'))}</span>${control({ busy: !!st })}`;
-    li.addEventListener('click', () => activate());
+    // While an installation runs the first row only shows its state; the Cancel row below is the one in focus.
+    const li = el('li', st ? 'item' : 'item focused');
+    // GOG and Epic games are downloaded and installed by Lumen itself; the others by their launcher.
+    const own = isOwnInstall(g);
+    const waiting = g.source === 'steam' ? t('install.waiting') : own ? t('install.preparing') : t('install.waitingStore', { name: sourceName(g.source) });
+    li.innerHTML = `<span>${esc(st ? (st.phase === 'waiting' ? waiting : own && !st.installing ? t('install.fetching') : t('install.downloading')) : t('game.install'))}</span>${control({ busy: !!st })}`;
+    li.addEventListener('click', () => { if (!st) activate(); });
     ul.appendChild(li);
     box.hidden = !st;
     if (!st) return;
-    const known = st.phase === 'downloading' && st.total > 0;
+    const cancel = el('li', 'item focused', `<span>${esc(t('common.cancel'))}</span>`);
+    cancel.addEventListener('click', () => cancelInstall(g));
+    ul.appendChild(cancel);
+    const known = st.phase === 'downloading' && st.total > 0 && !st.installing;
     bar.classList.toggle('wait', !known);
     bar.style.width = known ? `${installPct(st)}%` : '';
-    text.textContent = known ? `${installPct(st)}% · ${bytes(st.done)} / ${bytes(st.total)}` : t('install.waitingNote');
+    text.textContent = known ? `${installPct(st)}% · ${bytes(st.done)} / ${bytes(st.total)}` : g.source === 'steam' ? t('install.waitingNote')
+        : own ? t(st.installing ? 'install.running' : 'install.preparing')
+        // Without an install link Ubisoft Connect only opens: the game is picked in its own library.
+        : g.source === 'ubisoft' && !g.launchUri ? t('install.waitingNoteFind', { name: sourceName(g.source), game: g.name })
+        : t('install.waitingNoteStore', { name: sourceName(g.source) });
   };
   const activate = () => {
     if (S.installs[g.id]) return;
@@ -2200,12 +2354,30 @@ function installPanel(g) {
     open() { document.body.appendChild(panel); installViews.add(draw); draw(); nextFrame().then(() => panel.classList.add('in')); },
     close() { installViews.delete(draw); panel.classList.remove('in'); setTimeout(() => panel.remove(), 320); },
     handle(a) {
-      if (a === 'confirm') activate();
+      if (a === 'confirm') { if (S.installs[g.id]) cancelInstall(g); else activate(); }
       else if (a === 'back') closeTop();
       else if (a === 'menu') { closeAll(); sound.play('back'); }
     },
   };
   return overlay;
+}
+
+/**
+ * Stops following an installation. The launcher does the download itself and has no way to be told to stop,
+ * so once it is downloading Lumen says where to stop it; while it is only waiting nothing has started yet.
+ */
+function cancelInstall(g) {
+  const st = S.installs[g.id];
+  if (!st) return;
+  sound.play('back');
+  delete S.installs[g.id];
+  paintInstalls();
+  if (isOwnInstall(g)) {
+    call('cancel_install', { id: g.id }).catch(() => {});
+    toast(t(st.installing ? 'install.cancelledSetup' : 'install.cancelledOwn'));
+    return;
+  }
+  toast(st.phase === 'downloading' ? t('install.cancelledRunning', { name: sourceName(g.source) }) : t('install.cancelled'));
 }
 
 async function launch(g) {
@@ -2382,7 +2554,7 @@ function updateHints() {
   else if (S.view === 'home' && S.zone === 'row' && curGame()) list = [['confirm', 'hint.play'], ['options', 'hint.options'], ['menu', 'hint.menu']];
   else if (S.view === 'settings' && S.zone === 'scat') list = [['confirm', 'hint.select'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else if (S.view === 'settings' && S.zone === 'sitems') list = [['confirm', 'hint.select'], ['back', 'hint.back'], ['menu', 'hint.menu']];
-  else if (S.view === 'platforms' && S.zone === 'plat') list = [['confirm', 'hint.open'], ['back', 'hint.back'], ['menu', 'hint.menu']];
+  else if (S.view === 'platforms' && S.zone === 'plat') list = [['confirm', 'hint.open'], ['options', 'hint.options'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else if (S.view === 'library' && S.zone === 'search') list = [['confirm', 'hint.select'], ['options', 'hint.clear'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else if (S.view === 'library' && S.zone === 'grid') list = [['confirm', 'hint.play'], ['options', 'hint.options'], ['back', 'hint.back'], ['menu', 'hint.menu']];
   else list = [['confirm', 'hint.select'], ['menu', 'hint.menu']];

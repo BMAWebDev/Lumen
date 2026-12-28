@@ -249,6 +249,9 @@ body[data-zone="actions"] .btn.focused::after { opacity: 1; }
 .platform::before { content: ""; width: 0.9rem; height: 0.9rem; border-radius: 50%; background: var(--c); }
 .platform.steam { --c: #66c0f4; }
 .platform.xbox { --c: #5dc35d; }
+.platform.ubisoft { --c: #3b8bff; }
+.platform.epic { --c: #d8dde6; }
+.platform.gog { --c: #b46bff; }
 .platform.local { --c: #f5b84a; }
 
 /* ---------------------------------------------------------- Library */
@@ -311,6 +314,9 @@ body[data-zone="search"] .search-field.focused::after { opacity: 1; }
   transition: transform 200ms var(--ease);
 }
 .gtile .art > .clip { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; }
+.gtile .kind { position: absolute; top: 0.6rem; left: 0.6rem; z-index: 1; padding: 0.2rem 0.6rem; border-radius: 0.5rem; background: rgb(0 0 0 / 0.72); color: #fff; font-size: 0.85rem; font-weight: 600; pointer-events: none; }
+.gtile .kind.trial { background: #8a5a00; }
+.gtile .kind.demo { background: #5b3fa8; }
 .gtile .name {
   margin-top: 1.2rem; font-size: 1.7rem; color: var(--mist);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -321,6 +327,11 @@ body[data-zone="search"] .search-field.focused::after { opacity: 1; }
 .gtile.installing .ibar { display: block; }
 .ibar i { display: block; width: 0; height: 100%; background: #fff; transition: width 600ms var(--ease); }
 .ibar i.wait, .inst .bar i.wait { width: 40%; animation: sweep 1.3s var(--ease) infinite; }
+.space { margin: 0; padding: 0 5rem 2.4rem; font-size: 1.7rem; }
+.space div { display: flex; justify-content: space-between; gap: 1.6rem; padding: 0.5rem 0; }
+.space dt { color: var(--dim); }
+.space dd { margin: 0; text-align: right; }
+.space.short div:last-child dd { color: #ff7a7a; }
 .inst { padding: 0 5rem 2.4rem; }
 .inst .bar { width: 100%; height: 0.8rem; border-radius: 0.4rem; }
 .inst .bar i { width: 0; transition: width 600ms var(--ease); }

@@ -30,7 +30,7 @@ enum Art {
 }
 
 /// The Steam library folders (the Steam folder itself and the ones added on other disks).
-fn libraries(root: &Path) -> Vec<PathBuf> {
+pub fn libraries(root: &Path) -> Vec<PathBuf> {
     let mut libs = vec![root.to_path_buf()];
     if let Ok(text) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
         let v = vdf::parse(&text);
@@ -66,13 +66,17 @@ pub fn install(app_id: &str) -> Result<(), String> {
 }
 
 /// How far the installation of an app has got.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     /// Steam finished installing it.
     pub installed: bool,
     pub done: u64,
     pub total: u64,
+    /// The download is over and the installer runs (GOG).
+    pub installing: bool,
+    /// Why an installation Lumen runs itself failed (`""` while it has not).
+    pub error: String,
 }
 
 /// Reads the app's manifest (`None` until Steam creates it, and again once the installation is cancelled).
@@ -91,6 +95,7 @@ pub fn install_progress(app_id: &str) -> Option<Progress> {
         installed,
         done: num("BytesDownloaded") + num("BytesStaged"),
         total: num("BytesToDownload") + num("BytesToStage"),
+        ..Default::default()
     })
 }
 
@@ -135,6 +140,7 @@ pub fn scan(online_art: bool) -> Result<Vec<Game>, String> {
                 launch_uri: format!("steam://rungameid/{id}"),
                 launch_args: Vec::new(),
                 icon: None,
+                kind: String::new(),
                 cover: art(id, &grids, &cache, Art::Cover, online_art),
                 hero: art(id, &grids, &cache, Art::Hero, online_art),
                 logo: art(id, &grids, &cache, Art::Logo, online_art),
@@ -143,6 +149,12 @@ pub fn scan(online_art: bool) -> Result<Vec<Game>, String> {
         }
     }
     let installed: HashSet<u32> = ids.iter().filter_map(|i| i.parse().ok()).collect();
+    for app in appinfo::read(&root.join("appcache"), &installed) {
+        if app.kind.eq_ignore_ascii_case("demo") {
+            let id = format!("steam:{}", app.id);
+            games.iter_mut().filter(|g| g.id == id).for_each(|g| g.kind = "demo".into());
+        }
+    }
     games.extend(owned_not_installed(&root, &installed, &grids, &cache, online_art));
     Ok(games)
 }
@@ -185,10 +197,11 @@ fn owned_not_installed(root: &Path, installed: &HashSet<u32>, grids: &[PathBuf],
         return Vec::new();
     }
     let mut apps = appinfo::read(&root.join("appcache"), &want);
-    apps.retain(|a| a.kind == "game" && !excluded(&a.id.to_string(), &a.name));
+    apps.retain(|a| (a.kind == "game" || a.kind == "demo") && !excluded(&a.id.to_string(), &a.name));
     apps.into_iter()
         .map(|a| {
             let id = a.id.to_string();
+            let kind = if a.kind == "demo" { "demo".into() } else { String::new() };
             Game {
                 id: format!("steam:{id}"),
                 source: "steam".into(),
@@ -198,6 +211,7 @@ fn owned_not_installed(root: &Path, installed: &HashSet<u32>, grids: &[PathBuf],
                 launch_uri: format!("steam://install/{id}"),
                 launch_args: Vec::new(),
                 icon: None,
+                kind,
                 cover: art(&id, grids, cache, Art::Cover, online),
                 hero: art(&id, grids, cache, Art::Hero, online),
                 logo: art(&id, grids, cache, Art::Logo, online),

@@ -561,6 +561,22 @@ pub fn run_exe(exe: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Opens a web page in the default browser. `explorer.exe` mishandles long addresses with `%` and `&`
+/// (it silently opens nothing), so the address goes straight to the URL handler.
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(crate::t!("Only web addresses can be opened.", "Se pot deschide doar adrese web.").into());
+    }
+    #[cfg(windows)]
+    {
+        hidden("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        open_uri(url)
+    }
+}
+
 pub fn open_uri(uri: &str) -> Result<(), String> {
     #[cfg(windows)]
     let program = "explorer.exe";

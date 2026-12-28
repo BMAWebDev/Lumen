@@ -36,7 +36,8 @@ pub fn scan(folders: &[String]) -> Vec<Game> {
         let Ok(rd) = fs::read_dir(root) else { continue };
         for e in rd.flatten() {
             let dir = e.path();
-            if !dir.is_dir() {
+            // Hidden-style folders hold no games (Lumen keeps its unfinished downloads in one).
+            if !dir.is_dir() || e.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
             // Xbox games installed here are already imported by `xbox.rs`.
@@ -66,6 +67,7 @@ fn game(dir: &Path, name: &str, exe: &Path, args: Vec<String>) -> Game {
         launch_uri: exe.to_string_lossy().into_owned(),
         launch_args: args,
         icon: None,
+        kind: String::new(),
         size_bytes: dir_size(dir),
         install_dir: install,
         cover: Vec::new(),
@@ -195,6 +197,7 @@ pub fn manual_game(exe: &Path) -> Result<Game, String> {
         launch_uri: exe_s,
         launch_args: Vec::new(),
         icon: None,
+        kind: String::new(),
         size_bytes: dir_size(dir),
         install_dir: dir.to_string_lossy().into_owned(),
         cover: Vec::new(),
@@ -210,5 +213,6 @@ pub fn icon_source(g: &Game) -> Option<PathBuf> {
     if util::is_inside(&g.launch_uri, &g.install_dir) {
         return Some(exe);
     }
-    pick_exe(Path::new(&g.install_dir), &g.name).or(Some(exe))
+    // A URI (uplay://, com.epicgames.launcher://) is not a file to take an icon from.
+    pick_exe(Path::new(&g.install_dir), &g.name).or(Some(exe).filter(|e| e.is_file()))
 }

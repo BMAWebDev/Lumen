@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod appinfo;
 mod art;
 mod audio;
 mod bluetooth;
 mod desktop;
+mod epic_install;
+mod jobs;
+mod gog_install;
 mod display;
 mod guide;
 mod launcher;
@@ -13,8 +17,11 @@ mod model;
 mod pads;
 mod platform;
 mod platforms;
+mod secret;
+mod space;
 mod steam;
 mod store;
+mod stores;
 mod uninstall;
 mod update;
 mod usb;
@@ -185,11 +192,22 @@ fn scan_library(app: AppHandle) {
             Ok(g) => games.extend(g),
             Err(e) => warnings.push(e),
         }
-        // Manually added games take priority over the ones found in the same folder.
+        // Ubisoft Connect, Epic and GOG record their own installed games.
+        games.extend(stores::scan());
+        // The Epic games Lumen installed itself; the launcher does not know about them.
+        let epic: Vec<Game> = epic_install::scan(&data_dir).into_iter().filter(|g| !games.iter().any(|o| o.id == g.id)).collect();
+        games.extend(epic);
+        // The games owned on connected store accounts that are not installed (a stale list is read again).
+        warnings.extend(accounts::refresh_stale(&data_dir));
+        let owned = accounts::owned_games(&data_dir, &games);
+        games.extend(owned);
+        accounts::label_installed(&data_dir, &mut games);
+        // Manually added games take priority over the ones found in the same folder, and the games
+        // a launcher already reported are not listed a second time from a games folder.
         let manual: Vec<Game> = store::load(&data_dir, "manual.json");
         let manual: Vec<Game> = manual.into_iter().filter(|g| Path::new(&g.launch_uri).is_file()).collect();
-        let taken: Vec<String> = manual.iter().map(|g| util::norm_path(&g.install_dir)).collect();
-        games.extend(local::scan(&folders).into_iter().filter(|g| !taken.contains(&util::norm_path(&g.install_dir))));
+        let taken: Vec<String> = manual.iter().map(|g| g.install_dir.clone()).chain(games.iter().map(|g| g.install_dir.clone())).collect();
+        games.extend(local::scan(&folders).into_iter().filter(|g| !taken.iter().any(|t| stores::same_dir(t, &g.install_dir))));
         games.extend(manual);
         art::decorate(&mut games, &data_dir, online);
         // Installed games first; the ones that are only owned come after, greyed out.
@@ -203,17 +221,25 @@ fn scan_library(app: AppHandle) {
     });
 }
 
-/// The gaming platforms and stores installed on this PC (a quick look at known folders).
+/// The gaming platforms and stores installed on this PC (a quick look at known folders), plus the
+/// ones with a connected account.
 /// Extracting icons the first time runs PowerShell, so this stays off the main thread.
 #[tauri::command(async)]
 fn detect_platforms(state: State<'_, AppState>) -> Result<Vec<platforms::Platform>, String> {
     let dir = state.inner.lock().map_err(lock_err)?.data_dir.clone();
-    Ok(platforms::detect(&dir))
+    let connected: Vec<String> = accounts::list(&dir).into_iter().filter(|a| a.connected).map(|a| a.id).collect();
+    Ok(platforms::detect(&dir, &connected))
 }
 
 /// Opens a platform. Lumen steps aside after a moment, like it does for a game, unless that is turned off.
 #[tauri::command]
 fn open_platform(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    // A store known only from its account: the page to get its launcher from.
+    if !platforms::is_installed(&id) {
+        if let Some(url) = platforms::download_url(&id) {
+            return platform::open_url(url);
+        }
+    }
     platforms::open(&id)?;
     let minimize = state.inner.lock().map_err(lock_err)?.settings.minimize_on_launch;
     platforms::watch(&app, &id, minimize);
@@ -225,23 +251,148 @@ fn launch_game(app: AppHandle, id: String) -> Result<(), String> {
     launcher::launch(&app, &id)
 }
 
-/// Asks the platform that owns a game to install it (Steam shows its own install dialog).
-#[tauri::command]
-fn install_game(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let game = {
-        let s = state.inner.lock().map_err(lock_err)?;
-        s.games.iter().find(|g| g.id == id).cloned().ok_or(t!("The game is no longer in the library.", "Jocul nu mai există în bibliotecă."))?
-    };
-    if game.installed || game.source != "steam" {
-        return Err(t!("This game is already installed.", "Acest joc este deja instalat.").into());
-    }
-    steam::install(id.trim_start_matches("steam:"))
+/// Opens a launcher's uninstaller; the message says what to do next.
+#[tauri::command(async)]
+fn uninstall_platform(id: String) -> Result<String, String> {
+    Ok(if platforms::uninstall(&id)? {
+        t!("Follow the uninstaller's steps.", "Urmează pașii dezinstalatorului.").into()
+    } else {
+        t!("Uninstall it from the list of installed apps that just opened.", "Dezinstaleaz-o din lista de aplicații instalate care s-a deschis.").into()
+    })
 }
 
-/// The progress of a Steam installation started from Lumen (`None` while Steam has no record of it).
+/// Asks the platform that owns a game to install it (Steam shows its own install dialog).
+#[tauri::command]
+fn install_game(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let (game, minimize) = {
+        let s = state.inner.lock().map_err(lock_err)?;
+        let game = s.games.iter().find(|g| g.id == id).cloned().ok_or(t!("The game is no longer in the library.", "Jocul nu mai există în bibliotecă."))?;
+        (game, s.settings.minimize_on_launch)
+    };
+    if game.installed {
+        return Err(t!("This game is already installed.", "Acest joc este deja instalat.").into());
+    }
+    match game.source.as_str() {
+        "steam" => steam::install(id.trim_start_matches("steam:")),
+        // GOG needs no launcher: Lumen downloads and runs the installer itself.
+        "gog" => {
+            let (dir, folders) = {
+                let s = state.inner.lock().map_err(lock_err)?;
+                (s.data_dir.clone(), s.settings.game_folders.clone())
+            };
+            gog_install::start(&dir, id.trim_start_matches("gog:"), &game.name, &folders)
+        }
+        // So does Epic: Lumen downloads the game's files.
+        "epic" => {
+            let (dir, folders) = {
+                let s = state.inner.lock().map_err(lock_err)?;
+                (s.data_dir.clone(), s.settings.game_folders.clone())
+            };
+            epic_install::start(&dir, &game, &folders)
+        }
+        source => {
+            // Other stores do the download in their own launcher. Without it a link would open nothing,
+            // so the launcher's download page opens instead.
+            if !platforms::is_installed(source) {
+                let name = platforms::name(source).unwrap_or(source).to_string();
+                if let Some(url) = platforms::download_url(source) {
+                    let _ = platform::open_url(url);
+                }
+                return Err(t!(
+                    format!("{name} is not installed on this PC. Its download page was opened: install it, then try again."),
+                    format!("{name} nu este instalat pe acest PC. S-a deschis pagina de descărcare: instalează-l, apoi încearcă din nou.")
+                ));
+            }
+            // A link opens the game in its launcher; without one, the launcher itself.
+            if game.launch_uri.is_empty() {
+                platforms::open(source)?;
+            } else {
+                platform::open_uri(&game.launch_uri)?;
+            }
+            // Lumen is full screen and would hide the launcher: it steps aside and comes back when the launcher closes.
+            platforms::watch(&app, source, minimize);
+            Ok(())
+        }
+    }
+}
+
+/// The progress of an installation started from Lumen (`None` while the store has no record of it).
+/// Steam reports its download; other stores only say when the game shows up as installed.
 #[tauri::command(async)]
-fn install_progress(id: String) -> Option<steam::Progress> {
-    steam::install_progress(id.strip_prefix("steam:")?)
+fn install_progress(state: State<'_, AppState>, id: String) -> Option<steam::Progress> {
+    if let Some(app_id) = id.strip_prefix("steam:") {
+        return steam::install_progress(app_id);
+    }
+    if let Some(job) = jobs::progress(&id) {
+        return Some(job);
+    }
+    let game = state.inner.lock().ok()?.games.iter().find(|g| g.id == id).cloned()?;
+    let name = accounts::simplify(&game.name);
+    let number = accounts::ubisoft_number(&game.launch_uri);
+    let found = stores::scan().iter().any(|g| {
+        let same_number = number.is_some() && accounts::ubisoft_number(&g.launch_uri) == number;
+        g.source == game.source && (same_number || g.id == game.id || accounts::simplify(&g.name) == name)
+    });
+    found.then_some(steam::Progress { installed: true, ..Default::default() })
+}
+
+/// Stops an installation Lumen runs itself (the other stores do theirs in their own launcher).
+#[tauri::command]
+fn cancel_install(id: String) {
+    jobs::cancel(&id);
+}
+
+/// The size of a game and the room on the drive it would go to, shown before installing it.
+/// Asking Steam takes a moment, so this stays off the main thread.
+#[tauri::command(async)]
+fn install_space(state: State<'_, AppState>, id: String) -> Result<space::Space, String> {
+    let (game, dir, online, folders) = {
+        let s = state.inner.lock().map_err(lock_err)?;
+        let game = s.games.iter().find(|g| g.id == id).cloned().ok_or(t!("The game is no longer in the library.", "Jocul nu mai există în bibliotecă."))?;
+        (game, s.data_dir.clone(), s.settings.online_art, s.settings.game_folders.clone())
+    };
+    Ok(space::of(&game, &dir, online, &folders))
+}
+
+/// The store accounts that can be connected, with what is known about each.
+#[tauri::command]
+fn accounts_list(state: State<'_, AppState>) -> Result<Vec<accounts::View>, String> {
+    let dir = state.inner.lock().map_err(lock_err)?.data_dir.clone();
+    Ok(accounts::list(&dir))
+}
+
+/// Opens the page where a store shows the one-time code (in the default browser). Lumen steps aside
+/// so the page is not hidden behind it; the Guide button or Alt+Tab brings it back.
+#[tauri::command]
+fn account_open_login(app: AppHandle, id: String) -> Result<(), String> {
+    platform::open_url(accounts::login_url(&id)?)?;
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(900));
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.minimize();
+        }
+    });
+    Ok(())
+}
+
+/// Signs in to a store (network, so off the main thread). The password is only used for this call.
+#[tauri::command(async)]
+fn account_login(state: State<'_, AppState>, id: String, fields: accounts::Fields) -> Result<accounts::LoginResult, String> {
+    let dir = state.inner.lock().map_err(lock_err)?.data_dir.clone();
+    accounts::login(&dir, &id, &fields)
+}
+
+#[tauri::command]
+fn account_logout(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let dir = state.inner.lock().map_err(lock_err)?.data_dir.clone();
+    accounts::logout(&dir, &id)
+}
+
+/// Reads the library of an account again. Returns the number of games the store lists.
+#[tauri::command(async)]
+fn account_sync(state: State<'_, AppState>, id: String) -> Result<usize, String> {
+    let dir = state.inner.lock().map_err(lock_err)?.data_dir.clone();
+    accounts::sync(&dir, &id)
 }
 
 #[tauri::command]
@@ -482,6 +633,10 @@ fn uninstall_game(state: State<'_, AppState>, id: String) -> Result<uninstall::O
         }
         s.games.iter().find(|g| g.id == id).cloned().ok_or(t!("The game is no longer in the library.", "Jocul nu mai există în bibliotecă."))?
     };
+    let data_dir = state.inner.lock().map_err(lock_err)?.data_dir.clone();
+    if let Some(result) = epic_install::uninstall(&data_dir, &game) {
+        return result.map(|()| uninstall::Outcome { done: true, message: t!(format!("{} was uninstalled.", game.name), format!("{} a fost dezinstalat.", game.name)) });
+    }
     uninstall::run(&game)
 }
 
@@ -792,9 +947,17 @@ fn main() {
             scan_library,
             detect_platforms,
             open_platform,
+            uninstall_platform,
             launch_game,
             install_game,
             install_progress,
+            install_space,
+            cancel_install,
+            accounts_list,
+            account_open_login,
+            account_login,
+            account_logout,
+            account_sync,
             game_present,
             cancel_launch,
             close_game,
